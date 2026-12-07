@@ -38,13 +38,36 @@ test.group('SheetsClientService (example.code.gs contract)', () => {
       fetchImpl: mockFetch,
     })
 
-    const rows = await client.fetchPendingTestCases('Auth')
+    const rows = await client.fetchPendingTestCases('Auth', 'Smoke_Tests')
     assert.include(capturedUrl, 'token=top-secret')
     assert.include(capturedUrl, 'module=Auth')
+    assert.include(capturedUrl, 'sheet=Smoke_Tests')
     assert.notInclude(capturedUrl, 'all=true')
     assert.lengthOf(rows, 1)
     assert.equal(rows[0].id, 'HB_001')
     assert.equal(rows[0].rowNumber, 2)
+  })
+
+  test('lists available tabs via ?action=list_tabs', async ({ assert }) => {
+    let capturedUrl = ''
+    const mockFetch: typeof fetch = async (input) => {
+      capturedUrl = String(input)
+      return new Response(
+        JSON.stringify({ status: 'ok', tabs: ['Test_Suite', 'Smoke_Tests', 'Regression'] }),
+        { status: 200 }
+      )
+    }
+
+    const client = new SheetsClientService({
+      webAppUrl: 'https://script.google.com/macros/s/demo/exec',
+      token: 'top-secret',
+      fetchImpl: mockFetch,
+    })
+
+    const tabs = await client.listSheetTabs()
+    assert.include(capturedUrl, 'action=list_tabs')
+    assert.include(capturedUrl, 'token=top-secret')
+    assert.deepEqual(tabs, ['Test_Suite', 'Smoke_Tests', 'Regression'])
   })
 
   test('posts update_result matching doPost schema', async ({ assert }) => {
@@ -74,7 +97,8 @@ test.group('SheetsClientService (example.code.gs contract)', () => {
         severity: '',
         recommendation: '',
         evidence: 'traces/run-9-pass.zip',
-      }
+      },
+      'Smoke_Tests'
     )
 
     assert.equal(capturedRedirect, 'follow')
@@ -82,12 +106,14 @@ test.group('SheetsClientService (example.code.gs contract)', () => {
     const decoded = JSON.parse(capturedBody) as {
       token: string
       action: string
+      sheet: string
       rowNumber: number
       id: string
       data: { status: string; evidence: string }
     }
     assert.equal(decoded.token, 'top-secret')
     assert.equal(decoded.action, 'update_result')
+    assert.equal(decoded.sheet, 'Smoke_Tests')
     assert.equal(decoded.rowNumber, 2)
     assert.equal(decoded.data.status, 'Pass')
     assert.equal(decoded.data.evidence, 'traces/run-9-pass.zip')

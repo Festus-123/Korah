@@ -64,6 +64,7 @@ export interface DomSnapshotPayload {
 
 export interface SheetTestCase {
   rowNumber?: number
+  sheetTab?: string
   id: string
   featureModule: string
   testDescription: string

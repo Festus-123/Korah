@@ -38,6 +38,7 @@ export default class RunQa extends BaseCommand {
   private nebula!: NebulaWsService
   private sheets!: SheetsClientService
   private resolvedCdpPort = 9222
+  private activeSheetTab?: string
   private cleaningUp = false
 
   async run(): Promise<void> {
@@ -247,18 +248,68 @@ export default class RunQa extends BaseCommand {
         return
       }
       case 'sheet': {
+        if (cmd.subcommand === 'use') {
+          this.activeSheetTab = cmd.tab
+          if (this.nebula.isConnected) {
+            this.nebula.send({
+              type: 'USER_COMMAND',
+              command: '/sheet',
+              payload: { subcommand: 'use', tab: cmd.tab },
+            })
+          }
+          this.repl.log('INFO', `Active Google Sheet tab set to "${cmd.tab}".`)
+          return
+        }
+
+        if (cmd.subcommand === 'tabs') {
+          if (this.nebula.isConnected) {
+            this.nebula.send({
+              type: 'USER_COMMAND',
+              command: '/sheet',
+              payload: { subcommand: 'tabs' },
+            })
+            return
+          }
+          if (this.sheets.isConfigured) {
+            const tabNames = await this.sheets.listSheetTabs()
+            this.repl.printPlain(`Sheet tabs: ${tabNames.join(', ') || '(none)'}`)
+            return
+          }
+          this.repl.log(
+            'WARN',
+            'Neither Nebula WS nor QA_SHEET_WEBAPP_URL is connected/configured.'
+          )
+          return
+        }
+
+        const targetTab = cmd.tab ?? this.activeSheetTab
         if (this.nebula.isConnected) {
           this.nebula.send({
             type: 'USER_COMMAND',
             command: '/sheet',
-            payload: { subcommand: 'sync' },
+            payload: {
+              subcommand: 'sync',
+              ...(targetTab ? { tab: targetTab } : {}),
+              ...(cmd.module ? { module: cmd.module } : {}),
+              ...(cmd.all ? { all: cmd.all } : {}),
+            },
           })
-          this.repl.log('INFO', 'Requested Nebula to sync PENDING rows from Google Sheets.')
+          this.repl.log(
+            'INFO',
+            `Requested Nebula to sync rows from sheet tab "${targetTab ?? 'Test_Suite'}".`
+          )
           return
         }
         if (this.sheets.isConfigured) {
-          const rows = await this.sheets.fetchPendingTestCases()
-          this.repl.log('INFO', `Fetched ${rows.length} PENDING test case(s) directly from Sheets.`)
+          const rows = await this.sheets.fetchTestCases({
+            all: cmd.all,
+            module: cmd.module,
+            sheet: targetTab,
+          })
+          this.repl.log(
+            'INFO',
+            `Fetched ${rows.length} test case(s) from tab "${targetTab ?? 'Test_Suite'}".`
+          )
           return
         }
         this.repl.log('WARN', 'Neither Nebula WS nor QA_SHEET_WEBAPP_URL is connected/configured.')
@@ -266,10 +317,14 @@ export default class RunQa extends BaseCommand {
       }
       case 'run': {
         this.requireNebula()
+        const targetTab = cmd.tab ?? this.activeSheetTab
         this.nebula.send({
           type: 'USER_COMMAND',
           command: '/run',
-          payload: { target: cmd.target },
+          payload: {
+            target: cmd.target,
+            ...(targetTab ? { tab: targetTab } : {}),
+          },
         })
         this.repl.log('INFO', `Dispatched /run ${cmd.target} to Nebula.`)
         return
@@ -336,13 +391,17 @@ export default class RunQa extends BaseCommand {
       }
       case 'save-case': {
         this.requireNebula()
+        const targetTab = cmd.tab ?? this.activeSheetTab
         this.nebula.send({
           type: 'USER_COMMAND',
           command: '/save-case',
           runId: this.engine.currentRun?.runId,
-          payload: {},
+          payload: targetTab ? { tab: targetTab } : {},
         })
-        this.repl.log('INFO', 'Requested Nebula to compile current trace into Test_Cases.')
+        this.repl.log(
+          'INFO',
+          `Requested Nebula to compile current trace into tab "${targetTab ?? 'Test_Suite'}".`
+        )
         return
       }
       case 'abort': {

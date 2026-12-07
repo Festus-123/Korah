@@ -7,13 +7,15 @@ export type ParsedSlashCommand =
   | { name: 'tabs' }
   | { name: 'connect' }
   | { name: 'doc'; target: string }
-  | { name: 'sheet'; subcommand: 'sync' }
-  | { name: 'run'; target: string }
+  | { name: 'sheet'; subcommand: 'sync'; tab?: string; module?: string; all?: boolean }
+  | { name: 'sheet'; subcommand: 'tabs' }
+  | { name: 'sheet'; subcommand: 'use'; tab: string }
+  | { name: 'run'; target: string; tab?: string }
   | { name: 'explore'; goal: string; tabIndex?: number }
   | { name: 'nebula'; prompt: string }
   | { name: 'pause' }
   | { name: 'resume'; note: string }
-  | { name: 'save-case' }
+  | { name: 'save-case'; tab?: string }
   | { name: 'abort' }
   | { name: 'exit' }
   | { name: 'invalid'; error: string }
@@ -98,8 +100,17 @@ export function parseSlashCommand(line: string): ParsedSlashCommand | null {
       return { name: 'pause' }
     case '/resume':
       return { name: 'resume', note: rest }
-    case '/save-case':
-      return { name: 'save-case' }
+    case '/save-case': {
+      const tokens = tokenizeArgs(rest)
+      let tab: string | undefined
+      for (let i = 0; i < tokens.length; i++) {
+        if ((tokens[i] === '--tab' || tokens[i] === '--sheet') && tokens[i + 1]) {
+          tab = tokens[i + 1]
+          i += 1
+        }
+      }
+      return { name: 'save-case', ...(tab ? { tab } : {}) }
+    }
     case '/abort':
       return { name: 'abort' }
     case '/exit':
@@ -114,17 +125,60 @@ export function parseSlashCommand(line: string): ParsedSlashCommand | null {
     }
     case '/sheet': {
       const tokens = tokenizeArgs(rest)
-      if (tokens[0]?.toLowerCase() !== 'sync') {
-        return { name: 'invalid', error: 'Usage: /sheet sync' }
+      const sub = tokens[0]?.toLowerCase()
+      if (sub === 'tabs') {
+        return { name: 'sheet', subcommand: 'tabs' }
       }
-      return { name: 'sheet', subcommand: 'sync' }
+      if (sub === 'use') {
+        if (!tokens[1]) {
+          return { name: 'invalid', error: 'Usage: /sheet use <tab_name>' }
+        }
+        return { name: 'sheet', subcommand: 'use', tab: tokens[1] }
+      }
+      if (sub !== 'sync') {
+        return {
+          name: 'invalid',
+          error:
+            'Usage: /sheet sync [--tab <tab_name>] [--module <name>] [--all] | /sheet tabs | /sheet use <tab_name>',
+        }
+      }
+      let tab: string | undefined
+      let moduleFilter: string | undefined
+      let all = false
+      for (let i = 1; i < tokens.length; i++) {
+        if ((tokens[i] === '--tab' || tokens[i] === '--sheet') && tokens[i + 1]) {
+          tab = tokens[i + 1]
+          i += 1
+        } else if (tokens[i] === '--module' && tokens[i + 1]) {
+          moduleFilter = tokens[i + 1]
+          i += 1
+        } else if (tokens[i] === '--all') {
+          all = true
+        } else if (!tokens[i].startsWith('--') && !tab) {
+          tab = tokens[i]
+        }
+      }
+      return {
+        name: 'sheet',
+        subcommand: 'sync',
+        ...(tab ? { tab } : {}),
+        ...(moduleFilter ? { module: moduleFilter } : {}),
+        ...(all ? { all: true } : {}),
+      }
     }
     case '/run': {
       const tokens = tokenizeArgs(rest)
       if (!tokens[0]) {
-        return { name: 'invalid', error: 'Usage: /run <test_id | all>' }
+        return { name: 'invalid', error: 'Usage: /run <test_id | all> [--tab <tab_name>]' }
       }
-      return { name: 'run', target: tokens[0] }
+      let tab: string | undefined
+      for (let i = 1; i < tokens.length; i++) {
+        if ((tokens[i] === '--tab' || tokens[i] === '--sheet') && tokens[i + 1]) {
+          tab = tokens[i + 1]
+          i += 1
+        }
+      }
+      return { name: 'run', target: tokens[0], ...(tab ? { tab } : {}) }
     }
     case '/nebula': {
       if (!rest) {
@@ -174,14 +228,16 @@ export const HELP_TEXT = [
   '  /connect                           Connect to local Chrome CDP & Nebula WS',
   '  /status                            Show Chrome CDP, Nebula WS, active tabs, and current run',
   '  /tabs                              List open Chrome tabs with index, title, and URL',
-  '  /doc <file_path_or_url>            Upload or reference a PRD/spec document in Nebula',
-  '  /sheet sync                        Fetch PENDING test cases from Google Sheets',
-  '  /run <test_id | all>               Execute a test case ID or all queued tests',
-  '  /explore "<goal>" [--tab <index>]  Start exploratory testing on active or specified tab',
-  '  /nebula <prompt>                   Send a direct steering prompt to Nebula',
-  '  /pause                             Pause automated execution for manual browser control',
-  '  /resume [optional_note]            Resume execution and send updated DOM state to Nebula',
-  '  /save-case                         Compile current exploratory trace into Test_Cases',
+  '  /doc <file_path_or_url>                 Upload or reference a PRD/spec document in Nebula',
+  '  /sheet tabs                             List all tab names in the Google Sheet',
+  '  /sheet use <tab_name>                   Set the active default Google Sheet tab',
+  '  /sheet sync [--tab <name>] [--module X] Fetch pending test cases from a Google Sheet tab',
+  '  /run <test_id | all> [--tab <name>]     Execute a test case ID or all queued tests',
+  '  /explore "<goal>" [--tab <index>]       Start exploratory testing on active or specified tab',
+  '  /nebula <prompt>                        Send a direct steering prompt to Nebula',
+  '  /pause                                  Pause automated execution for manual browser control',
+  '  /resume [optional_note]                 Resume execution and send updated DOM state to Nebula',
+  '  /save-case [--tab <name>]               Compile current exploratory trace into target Sheet tab',
   '  /abort                             Abort active run, save partial trace, mark ABORTED',
   '  /exit                              Cleanly disconnect CDP & WebSocket and exit',
 ].join('\n')

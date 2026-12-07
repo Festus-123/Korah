@@ -27,8 +27,32 @@ test.group('CLI slash command parser', () => {
     assert.deepEqual(withoutNote, { name: 'resume', note: '' })
   })
 
-  test('validates /sheet sync and /doc arguments', ({ assert }) => {
+  test('validates /sheet subcommands, /run --tab, /save-case --tab, and /doc arguments', ({
+    assert,
+  }) => {
     assert.deepEqual(parseSlashCommand('/sheet sync'), { name: 'sheet', subcommand: 'sync' })
+    assert.deepEqual(parseSlashCommand('/sheet tabs'), { name: 'sheet', subcommand: 'tabs' })
+    assert.deepEqual(parseSlashCommand('/sheet use Smoke_Tests'), {
+      name: 'sheet',
+      subcommand: 'use',
+      tab: 'Smoke_Tests',
+    })
+    assert.deepEqual(parseSlashCommand('/sheet sync --tab Regression --module Auth --all'), {
+      name: 'sheet',
+      subcommand: 'sync',
+      tab: 'Regression',
+      module: 'Auth',
+      all: true,
+    })
+    assert.deepEqual(parseSlashCommand('/run HB_001 --tab Smoke_Tests'), {
+      name: 'run',
+      target: 'HB_001',
+      tab: 'Smoke_Tests',
+    })
+    assert.deepEqual(parseSlashCommand('/save-case --tab Exploratory_Cases'), {
+      name: 'save-case',
+      tab: 'Exploratory_Cases',
+    })
     assert.equal(parseSlashCommand('/sheet push')?.name, 'invalid')
     assert.deepEqual(parseSlashCommand('/doc "./specs/prd.md"'), {
       name: 'doc',

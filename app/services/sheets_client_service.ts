@@ -9,11 +9,14 @@ export interface SheetsClientOptions {
 export interface FetchTestCasesOptions {
   all?: boolean
   module?: string
+  sheet?: string
 }
 
 export interface AppsScriptResponse {
   status?: string
   error?: string
+  sheet?: string
+  tabs?: string[]
   count?: number
   testCases?: SheetTestCase[]
   message?: string
@@ -24,8 +27,8 @@ export interface AppsScriptResponse {
 /**
  * Adapter for the user's Google Apps Script Web App (`example.code.gs`).
  *
- * Matches `doGet(e)` (`?token=...&all=true&module=...`) and `doPost(e)`
- * (`action: "update_result" | "add_case"` with top-level `token`).
+ * Supports multiple tabs in the same Google Sheet via `sheet` (`?sheet=<tab>`
+ * on `doGet` and `body.sheet` on `doPost`), plus `?action=list_tabs`.
  */
 export class SheetsClientService {
   private readonly webAppUrl: string
@@ -42,11 +45,30 @@ export class SheetsClientService {
     return Boolean(this.webAppUrl)
   }
 
+  async listSheetTabs(): Promise<string[]> {
+    this.ensureConfigured()
+    const url = new URL(this.webAppUrl)
+    url.searchParams.set('action', 'list_tabs')
+    if (this.token) {
+      url.searchParams.set('token', this.token)
+    }
+
+    const response = await this.fetchImpl(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+    })
+    const data = await this.parseJsonResponse(response, 'doGet(list_tabs)')
+    return data.tabs ?? []
+  }
+
   async fetchTestCases(options: FetchTestCasesOptions = {}): Promise<SheetTestCase[]> {
     this.ensureConfigured()
     const url = new URL(this.webAppUrl)
     if (this.token) {
       url.searchParams.set('token', this.token)
+    }
+    if (options.sheet) {
+      url.searchParams.set('sheet', options.sheet.trim())
     }
     if (options.all) {
       url.searchParams.set('all', 'true')
@@ -64,28 +86,31 @@ export class SheetsClientService {
     return data.testCases ?? []
   }
 
-  async fetchPendingTestCases(moduleFilter?: string): Promise<SheetTestCase[]> {
-    return this.fetchTestCases({ all: false, module: moduleFilter })
+  async fetchPendingTestCases(moduleFilter?: string, sheet?: string): Promise<SheetTestCase[]> {
+    return this.fetchTestCases({ all: false, module: moduleFilter, sheet })
   }
 
   async updateTestResult(
     identifier: { rowNumber?: number; id?: string },
-    data: SheetUpdateResultData
+    data: SheetUpdateResultData,
+    sheet?: string
   ): Promise<AppsScriptResponse> {
     if (!identifier.rowNumber && !identifier.id) {
       throw new Error('updateTestResult requires either rowNumber or id.')
     }
     return this.postAction({
       action: 'update_result',
+      ...(sheet ? { sheet: sheet.trim() } : {}),
       ...(identifier.rowNumber ? { rowNumber: identifier.rowNumber } : {}),
       ...(identifier.id ? { id: identifier.id } : {}),
       data,
     })
   }
 
-  async addTestCase(data: SheetAddCaseData): Promise<AppsScriptResponse> {
+  async addTestCase(data: SheetAddCaseData, sheet?: string): Promise<AppsScriptResponse> {
     return this.postAction({
       action: 'add_case',
+      ...(sheet ? { sheet: sheet.trim() } : {}),
       data,
     })
   }
