@@ -166,7 +166,10 @@ export class NebulaWsService {
         body: JSON.stringify({ url: filePathOrUrl.trim() }),
       })
       if (!response.ok) {
-        throw new Error(`Nebula /qa/docs rejected URL (${response.status} ${response.statusText})`)
+        const detail = await this.readHttpErrorDetail(response)
+        throw new Error(
+          `Nebula /qa/docs rejected URL (${response.status} ${response.statusText})${detail ? `: ${detail}` : ''}`
+        )
       }
       const raw = (await response.json()) as { docId?: string; summary?: string }
       return { docId: raw.docId, summary: raw.summary, raw }
@@ -189,7 +192,10 @@ export class NebulaWsService {
     })
 
     if (!response.ok) {
-      throw new Error(`Nebula /qa/docs upload failed (${response.status} ${response.statusText})`)
+      const detail = await this.readHttpErrorDetail(response)
+      throw new Error(
+        `Nebula /qa/docs upload failed (${response.status} ${response.statusText})${detail ? `: ${detail}` : ''}`
+      )
     }
     const raw = (await response.json()) as { docId?: string; summary?: string }
     return { docId: raw.docId, summary: raw.summary, raw }
@@ -219,6 +225,19 @@ export class NebulaWsService {
         resolve()
       }, 1000).unref()
     })
+  }
+
+  private async readHttpErrorDetail(response: Response): Promise<string> {
+    try {
+      const text = await response.text()
+      if (!text) {
+        return ''
+      }
+      const parsed = JSON.parse(text) as { detail?: string; message?: string }
+      return parsed.detail ?? parsed.message ?? text.slice(0, 200)
+    } catch {
+      return ''
+    }
   }
 
   private startHeartbeat(): void {
