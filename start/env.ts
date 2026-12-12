@@ -25,4 +25,5 @@ export default await Env.create(new URL('../', import.meta.url), {
   QA_WORKER_ID: Env.schema.string.optional(),
   QA_SHEET_WEBAPP_URL: Env.schema.string.optional(),
   QA_SHEET_SECRET: Env.schema.string.optional(),
+  QA_DETERMINISTIC_SCREENSHOTS: Env.schema.boolean.optional(),
 })

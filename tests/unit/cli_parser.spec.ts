@@ -54,6 +54,8 @@ test.group('CLI slash command parser', () => {
       tab: 'Exploratory_Cases',
     })
     assert.equal(parseSlashCommand('/sheet push')?.name, 'invalid')
+    assert.deepEqual(parseSlashCommand('/logs 40'), { name: 'logs', lines: 40 })
+    assert.deepEqual(parseSlashCommand('/logs'), { name: 'logs', lines: 25 })
     assert.deepEqual(parseSlashCommand('/doc "./specs/prd.md"'), {
       name: 'doc',
       target: './specs/prd.md',

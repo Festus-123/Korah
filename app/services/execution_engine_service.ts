@@ -32,17 +32,37 @@ export interface RunState {
   lastTracePath?: string
 }
 
+export interface ExecutionEngineOptions {
+  tracesDir?: string
+  deterministicScreenshots?: boolean
+}
+
 export class ExecutionEngineService {
   private runState: RunState | null = null
   private resumeWaiter: (() => void) | null = null
   private readonly tracesDir: string
+  private readonly deterministicScreenshots: boolean
 
   constructor(
     private readonly browser: CdpBrowserService,
     private readonly callbacks: ExecutionCallbacks,
-    tracesDir?: string
+    options?: string | ExecutionEngineOptions
   ) {
-    this.tracesDir = tracesDir ?? path.resolve(process.cwd(), 'traces')
+    if (typeof options === 'string') {
+      this.tracesDir = options
+      this.deterministicScreenshots = true
+    } else {
+      this.tracesDir = options?.tracesDir ?? path.resolve(process.cwd(), 'traces')
+      this.deterministicScreenshots = options?.deterministicScreenshots ?? true
+    }
+  }
+
+  shouldIncludeScreenshot(mode?: TestMode): boolean {
+    const resolvedMode = mode ?? this.runState?.mode
+    if (resolvedMode === 'EXPLORATORY') {
+      return true
+    }
+    return this.deterministicScreenshots
   }
 
   get currentRun(): RunState | null {
@@ -56,7 +76,12 @@ export class ExecutionEngineService {
     tabIndex?: number
   ): Promise<RunState> {
     await mkdir(this.tracesDir, { recursive: true })
-    await this.browser.startTracing()
+    try {
+      await this.browser.startTracing()
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.callbacks.onLog('WARN', `Could not start Playwright tracing: ${msg}`)
+    }
 
     this.runState = {
       runId,
@@ -192,6 +217,10 @@ export class ExecutionEngineService {
       }
 
       const page = this.browser.getPage(this.runState?.activeTabIndex)
+      if (['click', 'fill', 'press', 'goto'].includes(msg.action)) {
+        await page.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => {})
+        await page.waitForTimeout(350)
+      }
       currentUrl = page.url()
 
       const result: StepResultMessage = {
@@ -205,9 +234,8 @@ export class ExecutionEngineService {
       }
       this.callbacks.onStepResult(result)
 
-      const includeScreenshot = this.runState?.mode === 'EXPLORATORY'
       const snapshot = await this.browser.captureSnapshot(this.runState?.activeTabIndex, {
-        includeScreenshot,
+        includeScreenshot: this.shouldIncludeScreenshot(),
       })
       this.callbacks.onSnapshot(snapshot, msg.runId, msg.stepId)
       return result

@@ -5,6 +5,7 @@ export type ParsedSlashCommand =
   | { name: 'help' }
   | { name: 'status' }
   | { name: 'tabs' }
+  | { name: 'logs'; lines: number }
   | { name: 'connect' }
   | { name: 'doc'; target: string }
   | { name: 'sheet'; subcommand: 'sync'; tab?: string; module?: string; all?: boolean }
@@ -94,6 +95,10 @@ export function parseSlashCommand(line: string): ParsedSlashCommand | null {
       return { name: 'status' }
     case '/tabs':
       return { name: 'tabs' }
+    case '/logs': {
+      const n = rest ? Number.parseInt(rest, 10) : 25
+      return { name: 'logs', lines: Number.isNaN(n) || n < 1 ? 25 : n }
+    }
     case '/connect':
       return { name: 'connect' }
     case '/pause':
@@ -227,7 +232,8 @@ export const HELP_TEXT = [
   '  /help                              List all available commands',
   '  /connect                           Connect to local Chrome CDP & Nebula WS',
   '  /status                            Show Chrome CDP, Nebula WS, active tabs, and current run',
-  '  /tabs                              List open Chrome tabs with index, title, and URL',
+  '  /tabs                                   List open Chrome tabs with index, title, and URL',
+  '  /logs [lines]                           Show action log path and recent log lines',
   '  /doc <file_path_or_url>                 Upload or reference a PRD/spec document in Nebula',
   '  /sheet tabs                             List all tab names in the Google Sheet',
   '  /sheet use <tab_name>                   Set the active default Google Sheet tab',

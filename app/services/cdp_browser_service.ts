@@ -30,6 +30,7 @@ export class CdpBrowserService {
   private nextPageSeq = 1
   private activePageId: string | null = null
   private tracingActive = false
+  private tracingLock: Promise<void> = Promise.resolve()
   private lastElementsByPage = new Map<string, Map<string, InteractiveElementRef>>()
 
   get isConnected(): boolean {
@@ -274,25 +275,47 @@ export class CdpBrowserService {
   }
 
   async startTracing(): Promise<boolean> {
-    if (!this.context || this.tracingActive) {
-      return false
-    }
-    await this.context.tracing.start({
-      screenshots: true,
-      snapshots: true,
-      sources: false,
+    return this.runTracingExclusive(async () => {
+      if (!this.context || this.tracingActive) {
+        return false
+      }
+      try {
+        await this.context.tracing.start({
+          screenshots: true,
+          snapshots: true,
+          sources: false,
+        })
+        this.tracingActive = true
+        return true
+      } catch {
+        this.tracingActive = false
+        return false
+      }
     })
-    this.tracingActive = true
-    return true
   }
 
   async stopTracing(outputPath: string): Promise<string | null> {
-    if (!this.context || !this.tracingActive) {
-      return null
-    }
-    this.tracingActive = false
-    await this.context.tracing.stop({ path: outputPath })
-    return outputPath
+    return this.runTracingExclusive(async () => {
+      if (!this.context || !this.tracingActive) {
+        return null
+      }
+      this.tracingActive = false
+      try {
+        await this.context.tracing.stop({ path: outputPath })
+        return outputPath
+      } catch {
+        return null
+      }
+    })
+  }
+
+  private runTracingExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.tracingLock.then(fn, fn)
+    this.tracingLock = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
   }
 
   private async extractInteractiveElements(page: Page): Promise<InteractiveElementRef[]> {
@@ -313,6 +336,42 @@ export class CdpBrowserService {
 
         const cssEscape = (val: string) => val.replace(/["\\]/g, '\\$&')
 
+        const isUnique = (sel: string): boolean => {
+          try {
+            return document.querySelectorAll(sel).length === 1
+          } catch {
+            return false
+          }
+        }
+
+        const buildUniqueCssPath = (target: HTMLElement): string => {
+          const parts: string[] = []
+          let current: HTMLElement | null = target
+
+          while (current && current.nodeType === Node.ELEMENT_NODE) {
+            const curTag = current.tagName.toLowerCase()
+            if (current.id) {
+              const idSel = `#${cssEscape(current.id)}`
+              const candidate = parts.length > 0 ? `${idSel} > ${parts.join(' > ')}` : idSel
+              if (isUnique(candidate)) {
+                return candidate
+              }
+            }
+            if (curTag === 'body' || curTag === 'html') {
+              parts.unshift(curTag)
+              break
+            }
+            const siblings = Array.from(current.parentElement?.children ?? []).filter(
+              (child) => child.tagName === current!.tagName
+            )
+            const nth = siblings.indexOf(current) + 1
+            parts.unshift(`${curTag}:nth-of-type(${nth})`)
+            current = current.parentElement
+          }
+
+          return parts.join(' > ')
+        }
+
         for (const el of nodes) {
           const rect = el.getBoundingClientRect()
           if (rect.width === 0 && rect.height === 0) {
@@ -332,20 +391,22 @@ export class CdpBrowserService {
 
           let selector = ''
           const testId = el.getAttribute('data-testid')
-          if (testId) {
+          if (testId && isUnique(`[data-testid="${cssEscape(testId)}"]`)) {
             selector = `[data-testid="${cssEscape(testId)}"]`
-          } else if (el.id) {
+          } else if (el.id && isUnique(`#${cssEscape(el.id)}`)) {
             selector = `#${cssEscape(el.id)}`
-          } else if (el.getAttribute('name')) {
+          } else if (
+            el.getAttribute('name') &&
+            isUnique(`${tag}[name="${cssEscape(el.getAttribute('name')!)}"]`)
+          ) {
             selector = `${tag}[name="${cssEscape(el.getAttribute('name')!)}"]`
-          } else if (el.getAttribute('aria-label')) {
+          } else if (
+            el.getAttribute('aria-label') &&
+            isUnique(`${tag}[aria-label="${cssEscape(el.getAttribute('aria-label')!)}"]`)
+          ) {
             selector = `${tag}[aria-label="${cssEscape(el.getAttribute('aria-label')!)}"]`
           } else {
-            const siblings = Array.from(el.parentElement?.children ?? []).filter(
-              (child) => child.tagName === el.tagName
-            )
-            const nth = siblings.indexOf(el) + 1
-            selector = nth > 1 ? `${tag}:nth-of-type(${nth})` : tag
+            selector = buildUniqueCssPath(el)
           }
 
           results.push({

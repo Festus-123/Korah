@@ -1,6 +1,7 @@
 import { BaseCommand, flags } from '@adonisjs/core/ace'
 import type { CommandOptions } from '@adonisjs/core/types/ace'
 import env from '#start/env'
+import { ActionLoggerService } from '#services/action_logger'
 import { CdpBrowserService, getChromeLaunchCommand } from '#services/cdp_browser_service'
 import { CliReplService, HELP_TEXT, type ParsedSlashCommand } from '#services/cli_repl_service'
 import { ExecutionEngineService } from '#services/execution_engine_service'
@@ -32,13 +33,21 @@ export default class RunQa extends BaseCommand {
   @flags.boolean({ description: 'Immediately attach to Chrome CDP and Nebula WS on boot' })
   declare autoConnect?: boolean
 
+  @flags.boolean({
+    description: 'Disable screenshots during DETERMINISTIC runs to save LLM tokens',
+  })
+  declare noDeterministicScreenshots?: boolean
+
   private browser!: CdpBrowserService
   private repl!: CliReplService
   private engine!: ExecutionEngineService
   private nebula!: NebulaWsService
   private sheets!: SheetsClientService
+  private actionLog!: ActionLoggerService
   private resolvedCdpPort = 9222
+  private deterministicScreenshots = true
   private activeSheetTab?: string
+  private wsMessageQueue: Promise<void> = Promise.resolve()
   private cleaningUp = false
 
   async run(): Promise<void> {
@@ -48,52 +57,113 @@ export default class RunQa extends BaseCommand {
     const workerId = (env.get('QA_WORKER_ID') ?? 'local-qa-worker').trim()
     const sheetWebAppUrl = (this.sheetUrl ?? env.get('QA_SHEET_WEBAPP_URL') ?? '').trim()
     const sheetSecret = (env.get('QA_SHEET_SECRET') ?? '').trim()
+    this.deterministicScreenshots = this.noDeterministicScreenshots
+      ? false
+      : (env.get('QA_DETERMINISTIC_SCREENSHOTS') ?? true)
 
     this.browser = new CdpBrowserService()
     this.repl = new CliReplService('qa-worker> ')
     this.sheets = new SheetsClientService({ webAppUrl: sheetWebAppUrl, token: sheetSecret })
+    this.actionLog = new ActionLoggerService()
+    this.actionLog.record({
+      direction: 'SYS',
+      event: 'WORKER_BOOT',
+      detail: { cdpPort: this.resolvedCdpPort, wsUrl, workerId },
+    })
 
     this.nebula = new NebulaWsService({
       wsUrl,
       token,
       workerId,
-      onMessage: (message) => void this.handleNebulaMessage(message),
+      onMessage: (message) => {
+        this.wsMessageQueue = this.wsMessageQueue
+          .then(async () => {
+            this.actionLog.record({
+              direction: 'IN',
+              event: message.type,
+              runId: 'runId' in message ? message.runId : undefined,
+              stepId: 'stepId' in message ? message.stepId : undefined,
+              detail: message,
+            })
+            await this.handleNebulaMessage(message)
+          })
+          .catch((error: unknown) => {
+            const msg = error instanceof Error ? error.message : String(error)
+            this.actionLog.record({
+              direction: 'SYS',
+              event: 'WS_HANDLER_ERROR',
+              detail: { type: message.type, error: msg },
+            })
+            this.repl.log('ERROR', `Worker failed handling ${message.type}: ${msg}`)
+          })
+      },
       onStatusChange: (connected, reason) => {
+        this.actionLog.record({
+          direction: 'SYS',
+          event: connected ? 'WS_CONNECTED' : 'WS_CLOSED',
+          detail: reason ?? 'ok',
+        })
         if (connected) {
           this.repl.log('INFO', `Connected to Nebula WS (${wsUrl})`)
         } else {
           this.repl.log('WARN', `Nebula WS closed (${reason ?? 'unknown'})`)
         }
       },
-      onLog: (level, message) => this.repl.log(level, message),
+      onLog: (level, message) => {
+        this.actionLog.record({ direction: 'SYS', event: `WS_${level}`, detail: message })
+        this.repl.log(level, message)
+      },
     })
 
-    this.engine = new ExecutionEngineService(this.browser, {
-      onStepResult: (result) => {
-        this.repl.log(
-          result.status === 'SUCCESS' ? 'INFO' : 'ERROR',
-          `[${result.stepId}] ${result.status}: ${result.detail}`
-        )
-        this.nebula.send(result)
+    this.engine = new ExecutionEngineService(
+      this.browser,
+      {
+        onStepResult: (result) => {
+          this.actionLog.record({
+            direction: 'OUT',
+            event: 'STEP_RESULT',
+            runId: result.runId,
+            stepId: result.stepId,
+            detail: result,
+          })
+          this.repl.log(
+            result.status === 'SUCCESS' ? 'INFO' : 'ERROR',
+            `[${result.stepId}] ${result.status}: ${result.detail}`
+          )
+          this.nebula.send(result)
+        },
+        onSnapshot: (snapshot, runId, stepId) => {
+          const msg = {
+            type: 'DOM_SNAPSHOT' as const,
+            runId,
+            stepId,
+            tabIndex: snapshot.tabIndex,
+            url: snapshot.url,
+            title: snapshot.title,
+            a11yTree: snapshot.a11yTree,
+            elements: snapshot.elements,
+            screenshotB64: snapshot.screenshotB64,
+          }
+          this.actionLog.record({
+            direction: 'OUT',
+            event: 'DOM_SNAPSHOT',
+            runId,
+            stepId,
+            detail: msg,
+          })
+          this.nebula.send(msg)
+        },
+        onLog: (level, message) => {
+          this.actionLog.record({ direction: 'BROWSER', event: level, detail: message })
+          this.repl.log(level, message)
+        },
       },
-      onSnapshot: (snapshot, runId, stepId) => {
-        this.nebula.send({
-          type: 'DOM_SNAPSHOT',
-          runId,
-          stepId,
-          tabIndex: snapshot.tabIndex,
-          url: snapshot.url,
-          title: snapshot.title,
-          a11yTree: snapshot.a11yTree,
-          elements: snapshot.elements,
-          screenshotB64: snapshot.screenshotB64,
-        })
-      },
-      onLog: (level, message) => this.repl.log(level, message),
-    })
+      { deterministicScreenshots: this.deterministicScreenshots }
+    )
 
     this.repl.printPlain('=== QA-Worker (Local Chrome CDP Hands) ===')
     this.repl.printPlain(`Chrome launch command: ${getChromeLaunchCommand(this.resolvedCdpPort)}`)
+    this.repl.printPlain(`Action log file    : ${this.actionLog.textLogPath}`)
     this.repl.printPlain('Type /help for available commands.\n')
 
     if (this.autoConnect) {
@@ -144,13 +214,16 @@ export default class RunQa extends BaseCommand {
         break
       case 'RUN_STARTED': {
         await this.engine.startRun(message.runId, message.mode, message.testId)
-        this.repl.log('AGENT', `Run ${message.runId} started (${message.mode})`)
+        this.repl.log(
+          'AGENT',
+          `Run ${message.runId} started (${message.mode}${message.testId ? `: ${message.testId}` : ''})`
+        )
         if (this.browser.isConnected) {
           const snapshot = await this.browser.captureSnapshot(undefined, {
-            includeScreenshot: message.mode === 'EXPLORATORY',
+            includeScreenshot: this.engine.shouldIncludeScreenshot(message.mode),
           })
-          this.nebula.send({
-            type: 'DOM_SNAPSHOT',
+          const snapMsg = {
+            type: 'DOM_SNAPSHOT' as const,
             runId: message.runId,
             tabIndex: snapshot.tabIndex,
             url: snapshot.url,
@@ -158,7 +231,14 @@ export default class RunQa extends BaseCommand {
             a11yTree: snapshot.a11yTree,
             elements: snapshot.elements,
             screenshotB64: snapshot.screenshotB64,
+          }
+          this.actionLog.record({
+            direction: 'OUT',
+            event: 'DOM_SNAPSHOT',
+            runId: message.runId,
+            detail: snapMsg,
           })
+          this.nebula.send(snapMsg)
         }
         break
       }
@@ -192,6 +272,7 @@ export default class RunQa extends BaseCommand {
   }
 
   private async handleSlashCommand(cmd: ParsedSlashCommand): Promise<void> {
+    this.actionLog.record({ direction: 'CLI', event: `/${cmd.name}`, detail: cmd })
     switch (cmd.name) {
       case 'invalid':
         this.repl.log('WARN', cmd.error)
@@ -199,6 +280,12 @@ export default class RunQa extends BaseCommand {
       case 'help':
         this.repl.printPlain(HELP_TEXT)
         return
+      case 'logs': {
+        const lines = await this.actionLog.tail(cmd.lines)
+        this.repl.printPlain(`Log file: ${this.actionLog.textLogPath}`)
+        this.repl.printPlain(lines.length > 0 ? lines.join('\n') : '(log is empty)')
+        return
+      }
       case 'connect':
         await this.connectAll()
         return
@@ -211,6 +298,7 @@ export default class RunQa extends BaseCommand {
             `Nebula WS  : ${this.nebula.isConnected ? 'CONNECTED' : 'DISCONNECTED'}`,
             `Sheets App : ${this.sheets.isConfigured ? 'CONFIGURED' : 'NOT CONFIGURED'}`,
             `Open Tabs  : ${tabs.length}`,
+            `Det. Shots : ${this.deterministicScreenshots ? 'ENABLED' : 'DISABLED'}`,
             `Active Run : ${run ? `${run.runId} (${run.mode}, paused=${run.paused})` : 'NONE'}`,
           ].join('\n')
         )
@@ -438,9 +526,11 @@ export default class RunQa extends BaseCommand {
       return
     }
     this.cleaningUp = true
+    this.actionLog.record({ direction: 'SYS', event: 'WORKER_EXIT', detail: 'Shutting down' })
     this.repl.close()
     await this.nebula.disconnect()
     await this.browser.disconnect()
+    await this.actionLog.flush()
     await this.terminate()
   }
 }
