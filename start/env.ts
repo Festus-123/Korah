@@ -19,11 +19,15 @@ export default await Env.create(new URL('../', import.meta.url), {
   LOG_LEVEL: Env.schema.string(),
 
   // QA-Worker settings (optional at boot; overridable via `node ace run:qa` flags)
+  QA_BRAIN_MODE: Env.schema.enum.optional(['nebula', 'agy', 'claude'] as const),
+  QA_AGY_PORT: Env.schema.number.optional(),
+  QA_BRIDGE_PORT: Env.schema.number.optional(),
   QA_CDP_PORT: Env.schema.number.optional(),
   QA_NEBULA_URL: Env.schema.string.optional(),
   QA_NEBULA_TOKEN: Env.schema.string.optional(),
   QA_WORKER_ID: Env.schema.string.optional(),
   QA_SHEET_WEBAPP_URL: Env.schema.string.optional(),
   QA_SHEET_SECRET: Env.schema.string.optional(),
+  QA_SHEET_TOKEN: Env.schema.string.optional(),
   QA_DETERMINISTIC_SCREENSHOTS: Env.schema.boolean.optional(),
 })

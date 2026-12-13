@@ -42,6 +42,7 @@ export class ExecutionEngineService {
   private resumeWaiter: (() => void) | null = null
   private readonly tracesDir: string
   private readonly deterministicScreenshots: boolean
+  private lastSnapshot: DomSnapshotPayload | null = null
 
   constructor(
     private readonly browser: CdpBrowserService,
@@ -67,6 +68,10 @@ export class ExecutionEngineService {
 
   get currentRun(): RunState | null {
     return this.runState
+  }
+
+  get latestSnapshot(): DomSnapshotPayload | null {
+    return this.lastSnapshot
   }
 
   async startRun(
@@ -217,7 +222,10 @@ export class ExecutionEngineService {
       }
 
       const page = this.browser.getPage(this.runState?.activeTabIndex)
-      if (['click', 'fill', 'press', 'goto'].includes(msg.action)) {
+      if (msg.action === 'goto') {
+        await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {})
+        await page.waitForTimeout(700)
+      } else if (['click', 'fill', 'press'].includes(msg.action)) {
         await page.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => {})
         await page.waitForTimeout(350)
       }
@@ -237,6 +245,7 @@ export class ExecutionEngineService {
       const snapshot = await this.browser.captureSnapshot(this.runState?.activeTabIndex, {
         includeScreenshot: this.shouldIncludeScreenshot(),
       })
+      this.lastSnapshot = snapshot
       this.callbacks.onSnapshot(snapshot, msg.runId, msg.stepId)
       return result
     } catch (error) {

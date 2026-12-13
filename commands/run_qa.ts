@@ -2,6 +2,7 @@ import { BaseCommand, flags } from '@adonisjs/core/ace'
 import type { CommandOptions } from '@adonisjs/core/types/ace'
 import env from '#start/env'
 import { ActionLoggerService } from '#services/action_logger'
+import { AgyBridgeService, type LocalBrainMode } from '#services/agy_bridge_service'
 import { CdpBrowserService, getChromeLaunchCommand } from '#services/cdp_browser_service'
 import { CliReplService, HELP_TEXT, type ParsedSlashCommand } from '#services/cli_repl_service'
 import { ExecutionEngineService } from '#services/execution_engine_service'
@@ -38,13 +39,27 @@ export default class RunQa extends BaseCommand {
   })
   declare noDeterministicScreenshots?: boolean
 
+  @flags.string({
+    description: 'Brain mode: "nebula" (Render WS), "agy" (local Agy), or "claude" (Claude Code)',
+  })
+  declare brain?: string
+
+  @flags.number({ description: 'Localhost HTTP port for Agy/Claude bridge (default: 3344)' })
+  declare bridgePort?: number
+
+  @flags.number({ description: 'Alias for --bridge-port' })
+  declare agyPort?: number
+
   private browser!: CdpBrowserService
   private repl!: CliReplService
   private engine!: ExecutionEngineService
   private nebula!: NebulaWsService
   private sheets!: SheetsClientService
   private actionLog!: ActionLoggerService
+  private agyBridge: AgyBridgeService | null = null
   private resolvedCdpPort = 9222
+  private brainMode: 'nebula' | LocalBrainMode = 'nebula'
+  private resolvedBridgePort = 3344
   private deterministicScreenshots = true
   private activeSheetTab?: string
   private wsMessageQueue: Promise<void> = Promise.resolve()
@@ -52,11 +67,15 @@ export default class RunQa extends BaseCommand {
 
   async run(): Promise<void> {
     this.resolvedCdpPort = this.cdpPort ?? env.get('QA_CDP_PORT') ?? 9222
+    const rawBrain = (this.brain ?? env.get('QA_BRAIN_MODE') ?? 'nebula').trim().toLowerCase()
+    this.brainMode = rawBrain === 'agy' || rawBrain === 'claude' ? rawBrain : 'nebula'
+    this.resolvedBridgePort =
+      this.bridgePort ?? this.agyPort ?? env.get('QA_BRIDGE_PORT') ?? env.get('QA_AGY_PORT') ?? 3344
     const wsUrl = (this.nebulaUrl ?? env.get('QA_NEBULA_URL') ?? '').trim()
     const token = (this.token ?? env.get('QA_NEBULA_TOKEN') ?? '').trim()
     const workerId = (env.get('QA_WORKER_ID') ?? 'local-qa-worker').trim()
     const sheetWebAppUrl = (this.sheetUrl ?? env.get('QA_SHEET_WEBAPP_URL') ?? '').trim()
-    const sheetSecret = (env.get('QA_SHEET_SECRET') ?? '').trim()
+    const sheetSecret = (env.get('QA_SHEET_SECRET') ?? env.get('QA_SHEET_TOKEN') ?? '').trim()
     this.deterministicScreenshots = this.noDeterministicScreenshots
       ? false
       : (env.get('QA_DETERMINISTIC_SCREENSHOTS') ?? true)
@@ -68,7 +87,13 @@ export default class RunQa extends BaseCommand {
     this.actionLog.record({
       direction: 'SYS',
       event: 'WORKER_BOOT',
-      detail: { cdpPort: this.resolvedCdpPort, wsUrl, workerId },
+      detail: {
+        brainMode: this.brainMode,
+        cdpPort: this.resolvedCdpPort,
+        bridgePort: this.resolvedBridgePort,
+        wsUrl: this.brainMode === 'nebula' ? wsUrl : undefined,
+        workerId,
+      },
     })
 
     this.nebula = new NebulaWsService({
@@ -161,7 +186,19 @@ export default class RunQa extends BaseCommand {
       { deterministicScreenshots: this.deterministicScreenshots }
     )
 
+    this.agyBridge = new AgyBridgeService({
+      brainMode: this.brainMode === 'claude' ? 'claude' : 'agy',
+      port: this.resolvedBridgePort,
+      cdpPort: this.resolvedCdpPort,
+      browser: this.browser,
+      engine: this.engine,
+      sheets: this.sheets,
+      actionLog: this.actionLog,
+      onLog: (level, message) => this.repl.log(level, message),
+    })
+
     this.repl.printPlain('=== QA-Worker (Local Chrome CDP Hands) ===')
+    this.repl.printPlain(`Brain mode         : ${this.brainMode.toUpperCase()}`)
     this.repl.printPlain(`Chrome launch command: ${getChromeLaunchCommand(this.resolvedCdpPort)}`)
     this.repl.printPlain(`Action log file    : ${this.actionLog.textLogPath}`)
     this.repl.printPlain('Type /help for available commands.\n')
@@ -190,6 +227,20 @@ export default class RunQa extends BaseCommand {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       this.repl.log('ERROR', `Chrome CDP connect failed on port ${this.resolvedCdpPort}: ${msg}`)
+    }
+
+    if (this.brainMode === 'agy' || this.brainMode === 'claude') {
+      if (this.agyBridge && !this.agyBridge.isRunning) {
+        try {
+          const bridgeUrl = await this.agyBridge.start()
+          const label = this.brainMode === 'claude' ? 'Claude Code' : 'Agy'
+          this.repl.log('INFO', `${label} local control bridge listening at ${bridgeUrl}`)
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error)
+          this.repl.log('ERROR', `Could not start local bridge: ${msg}`)
+        }
+      }
+      return
     }
 
     if (this.nebula) {
@@ -294,8 +345,11 @@ export default class RunQa extends BaseCommand {
         const run = this.engine.currentRun
         this.repl.printPlain(
           [
+            `Brain Mode : ${this.brainMode.toUpperCase()}`,
             `Chrome CDP : ${this.browser.isConnected ? `CONNECTED (port ${this.resolvedCdpPort})` : 'DISCONNECTED'}`,
-            `Nebula WS  : ${this.nebula.isConnected ? 'CONNECTED' : 'DISCONNECTED'}`,
+            this.brainMode === 'agy' || this.brainMode === 'claude'
+              ? `${this.brainMode === 'claude' ? 'Claude Br.' : 'Agy Bridge'} : ${this.agyBridge?.isRunning ? `LISTENING (${this.agyBridge.baseUrl})` : 'STOPPED'}`
+              : `Nebula WS  : ${this.nebula.isConnected ? 'CONNECTED' : 'DISCONNECTED'}`,
             `Sheets App : ${this.sheets.isConfigured ? 'CONFIGURED' : 'NOT CONFIGURED'}`,
             `Open Tabs  : ${tabs.length}`,
             `Det. Shots : ${this.deterministicScreenshots ? 'ENABLED' : 'DISABLED'}`,
@@ -516,6 +570,12 @@ export default class RunQa extends BaseCommand {
   }
 
   private requireNebula(): void {
+    if (this.brainMode === 'agy' || this.brainMode === 'claude') {
+      const label = this.brainMode === 'claude' ? 'Claude Code' : 'Agy'
+      throw new Error(
+        `Brain mode is set to "${this.brainMode}". Send /run, /explore, or /save-case to ${label} in chat (or switch QA_BRAIN_MODE=nebula in .env).`
+      )
+    }
     if (!this.nebula.isConnected) {
       throw new Error('Nebula WebSocket is not connected. Run /connect or pass --auto-connect.')
     }
@@ -528,6 +588,7 @@ export default class RunQa extends BaseCommand {
     this.cleaningUp = true
     this.actionLog.record({ direction: 'SYS', event: 'WORKER_EXIT', detail: 'Shutting down' })
     this.repl.close()
+    await this.agyBridge?.stop()
     await this.nebula.disconnect()
     await this.browser.disconnect()
     await this.actionLog.flush()
