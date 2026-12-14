@@ -14,8 +14,13 @@ test.group('AgyBridgeService evidence policy', () => {
     assert,
   }) => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'bridge-evidence-'))
+    const renderedHtml: string[] = []
     const fakeBrowser = {
       isConnected: true,
+      renderHtmlToJpeg: async (html: string) => {
+        renderedHtml.push(html)
+        return Buffer.from('COMPOSITE')
+      },
       getActiveTabIndex: () => 0,
       getPage: () => ({ url: () => 'https://app.example.com/' }),
       listTabs: async () => [],
@@ -52,10 +57,12 @@ test.group('AgyBridgeService evidence policy', () => {
     })
 
     let uploads = 0
+    const uploadedImages: string[] = []
     const evidence = new EvidenceUploaderService({
       apiKey: 'k',
-      fetchImpl: async () => {
+      fetchImpl: async (_input, init) => {
         uploads += 1
+        uploadedImages.push(String((init?.body as FormData).get('image')))
         return new Response(
           JSON.stringify({ success: true, data: { url: `https://i.ibb.co/u/${uploads}.jpg` } }),
           { status: 200 }
@@ -99,8 +106,21 @@ test.group('AgyBridgeService evidence policy', () => {
 
       // FAIL run: screenshot uploaded at finish, .zip path swapped for the URL.
       await post(base, '/run/start', { runId: 'r-fail', testId: 'TC-04' })
-      const failFinish = await post(base, '/run/finish', { runId: 'r-fail', verdict: 'FAIL' })
+      const failFinish = await post(base, '/run/finish', {
+        runId: 'r-fail',
+        verdict: 'FAIL',
+        summary: '5 of 22 links broken',
+        evidenceNote: ['GitHub 404: repo-a', 'Railway: app not found'],
+      })
       assert.equal(failFinish.evidenceUrl, 'https://i.ibb.co/u/1.jpg')
+      // One composite image: header + real page screenshot + notes panel
+      assert.lengthOf(renderedHtml, 1)
+      assert.include(renderedHtml[0], 'TC-04')
+      assert.include(renderedHtml[0], 'https://app.example.com/')
+      assert.include(renderedHtml[0], 'data:image/jpeg;base64,QUJD')
+      assert.include(renderedHtml[0], 'Summary: 5 of 22 links broken')
+      assert.include(renderedHtml[0], 'Railway: app not found')
+      assert.equal(uploadedImages[0], Buffer.from('COMPOSITE').toString('base64'))
       const failUpd = await post(base, '/sheets/update', {
         id: 'TC-04',
         data: { status: 'Fail', actualResult: 'Broken link', evidence: failFinish.tracePath },
@@ -124,8 +144,14 @@ test.group('AgyBridgeService evidence policy', () => {
       assert.lengthOf(none.warnings, 1)
 
       // Manual upload endpoint stores the URL for the test ID.
-      const manual = await post(base, '/evidence/upload', { testId: 'TC-07', tabIndex: 0 })
+      const manual = await post(base, '/evidence/upload', {
+        testId: 'TC-07',
+        tabIndex: 0,
+        note: 'Submit button has no aria-label',
+      })
       assert.equal(manual.evidenceUrl, 'https://i.ibb.co/u/2.jpg')
+      assert.include(renderedHtml[1], 'data:image/jpeg;base64,QUJD')
+      assert.include(renderedHtml[1], 'Submit button has no aria-label')
       const blocked = await post(base, '/sheets/update', {
         id: 'TC-07',
         data: { status: 'Blocked' },

@@ -1,5 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { ActionLoggerService } from '#services/action_logger'
@@ -9,7 +9,17 @@ import {
   isHttpUrl,
   isLocalImagePath,
 } from '#services/evidence_uploader_service'
+import { buildEvidenceHtml, type EvidenceImage, normalizeNotes } from '#services/evidence_composer'
 import type { ExecutionEngineService } from '#services/execution_engine_service'
+
+function mimeFor(file: string): string {
+  const ext = path.extname(file).toLowerCase()
+  if (ext === '.png') return 'image/png'
+  if (ext === '.gif') return 'image/gif'
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.bmp') return 'image/bmp'
+  return 'image/jpeg'
+}
 import type { SheetsClientService } from '#services/sheets_client_service'
 import type {
   ActionType,
@@ -259,6 +269,10 @@ export class AgyBridgeService {
           summary?: string
           /** Tab showing the failure (e.g. a 404 tab opened by a link). Defaults to the run's tab. */
           evidenceTabIndex?: number
+          /** Extra text for the evidence notes panel (request log, expected vs actual...). */
+          evidenceNote?: string | string[]
+          /** Extra local images to include below the page screenshot (crops, zooms). */
+          evidenceFiles?: string[]
         }
         const current = this.options.engine.currentRun
         const runId = body.runId ?? current?.runId
@@ -274,10 +288,18 @@ export class AgyBridgeService {
         let evidenceError: string | undefined
         if (verdict !== 'PASS') {
           try {
-            evidenceUrl = await this.captureAndUploadEvidence(
-              body.evidenceTabIndex ?? current?.activeTabIndex,
-              `${testId ?? runId}-${verdict.toLowerCase()}`
-            )
+            const noteLines = [
+              ...(body.summary ? [`Summary: ${body.summary}`] : []),
+              ...normalizeNotes(body.evidenceNote),
+            ]
+            evidenceUrl = await this.composeAndUploadEvidence({
+              name: `${testId ?? runId}-${verdict.toLowerCase()}`,
+              tabIndex: body.evidenceTabIndex ?? current?.activeTabIndex,
+              testId: testId ?? runId,
+              verdict,
+              notes: noteLines,
+              extraFiles: body.evidenceFiles,
+            })
             if (evidenceUrl) {
               this.rememberEvidence(evidenceUrl, testId, runId)
             }
@@ -315,19 +337,29 @@ export class AgyBridgeService {
           testId?: string
           runId?: string
           tabIndex?: number
-          /** Local image to upload instead of a fresh screenshot (e.g. a cropped zoom). */
+          /** Extra local image(s) shown below the live page screenshot (crops, zooms). */
           filePath?: string
+          filePaths?: string[]
+          /** Notes panel text (what failed, request log, expected vs actual). */
+          note?: string | string[]
+          /** Set false to skip the live page screenshot (only files + notes). Default true. */
+          screenshot?: boolean
+          verdict?: string
           name?: string
         }
-        const uploader = this.requireUploader()
+        this.requireUploader()
         const name = body.name ?? body.testId ?? body.runId ?? `${this.brainMode}-evidence`
-        let evidenceUrl: string | null
-        if (body.filePath) {
-          evidenceUrl = await uploader.uploadFile(body.filePath, name)
-        } else {
-          this.requireBrowser()
-          evidenceUrl = await this.captureAndUploadEvidence(body.tabIndex, name)
-        }
+        const includeScreenshot = body.screenshot !== false
+        if (includeScreenshot) this.requireBrowser()
+        const evidenceUrl = await this.composeAndUploadEvidence({
+          name,
+          tabIndex: body.tabIndex,
+          includeScreenshot,
+          testId: body.testId,
+          verdict: body.verdict ?? 'FAIL',
+          notes: body.note,
+          extraFiles: [...(body.filePath ? [body.filePath] : []), ...(body.filePaths ?? [])],
+        })
         if (evidenceUrl) {
           this.rememberEvidence(evidenceUrl, body.testId, body.runId)
         }
@@ -438,22 +470,81 @@ export class AgyBridgeService {
     }
   }
 
-  /** Screenshot the given tab and upload it. Returns null when no uploader is configured. */
-  private async captureAndUploadEvidence(
-    tabIndex: number | undefined,
+  /**
+   * Build ONE evidence image and upload it: header (test, verdict, URL, time) +
+   * the live page screenshot of `tabIndex` + any extra local images + a notes
+   * panel, stacked vertically. Falls back to the plain screenshot if composing
+   * fails. Returns null when no uploader is configured or there is nothing to show.
+   */
+  private async composeAndUploadEvidence(opts: {
     name: string
-  ): Promise<string | null> {
-    if (!this.options.evidence?.isConfigured || !this.options.browser.isConnected) {
+    tabIndex?: number
+    includeScreenshot?: boolean
+    testId?: string
+    verdict?: string
+    notes?: string[] | string
+    extraFiles?: string[]
+  }): Promise<string | null> {
+    const uploader = this.options.evidence
+    if (!uploader?.isConfigured) {
       return null
     }
-    const snapshot = await this.options.browser.captureSnapshot(tabIndex, {
-      includeScreenshot: true,
-    })
-    if (!snapshot.screenshotB64) {
+    const images: EvidenceImage[] = []
+    let pageUrl: string | undefined
+    let pageTitle: string | undefined
+
+    if (opts.includeScreenshot !== false && this.options.browser.isConnected) {
+      const snapshot = await this.options.browser.captureSnapshot(opts.tabIndex, {
+        includeScreenshot: true,
+      })
+      pageUrl = snapshot.url
+      pageTitle = snapshot.title
+      if (snapshot.screenshotB64) {
+        await this.persistScreenshot(snapshot)
+        images.push({
+          label: `Page screenshot${typeof opts.tabIndex === 'number' ? ` (tab ${opts.tabIndex})` : ''}`,
+          base64: snapshot.screenshotB64,
+        })
+      }
+    }
+    for (const file of opts.extraFiles ?? []) {
+      if (!isLocalImagePath(file)) continue
+      const buf = await readFile(file)
+      images.push({
+        label: path.basename(file),
+        base64: buf.toString('base64'),
+        mime: mimeFor(file),
+      })
+    }
+    const notes = normalizeNotes(opts.notes)
+    if (images.length === 0 && notes.length === 0) {
       return null
     }
-    await this.persistScreenshot(snapshot)
-    return this.options.evidence.uploadBase64(snapshot.screenshotB64, name)
+
+    try {
+      if (!this.options.browser.isConnected) throw new Error('Chrome not connected for composing')
+      const html = buildEvidenceHtml({
+        testId: opts.testId ?? opts.name,
+        verdict: opts.verdict,
+        pageUrl,
+        pageTitle,
+        capturedAt: new Date().toISOString(),
+        images,
+        notes,
+      })
+      const jpeg = await this.options.browser.renderHtmlToJpeg(html)
+      return await uploader.uploadBase64(jpeg.toString('base64'), opts.name)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.options.onLog?.(
+        'WARN',
+        `[${this.tag}] Evidence compose failed (${msg}); uploading plain image.`
+      )
+      if (images[0]) {
+        return uploader.uploadBase64(images[0].base64, opts.name)
+      }
+      throw error
+    }
   }
 
   /**
@@ -483,8 +574,17 @@ export class AgyBridgeService {
     }
     if (isLocalImagePath(given) && this.options.evidence?.isConfigured) {
       try {
-        data.evidence = await this.options.evidence.uploadFile(given, id)
-        if (id) this.rememberEvidence(data.evidence, id)
+        const url = await this.composeAndUploadEvidence({
+          name: id ?? 'qa-evidence',
+          testId: id,
+          verdict: data.status,
+          includeScreenshot: false,
+          extraFiles: [given],
+          notes: data.actualResult,
+        })
+        if (!url) throw new Error('nothing to upload')
+        data.evidence = url
+        if (id) this.rememberEvidence(url, id)
         return { data, warnings }
       } catch (error) {
         warnings.push(

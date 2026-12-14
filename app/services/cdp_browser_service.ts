@@ -166,6 +166,27 @@ export class CdpBrowserService {
     return pages[0]
   }
 
+  /**
+   * Render an HTML document in a temporary background tab and return a JPEG of
+   * the full page. Used to compose evidence images (screenshot + notes). The
+   * temporary tab is closed afterwards and never becomes the active tab.
+   */
+  async renderHtmlToJpeg(html: string, width = 1600): Promise<Buffer> {
+    if (!this.context) {
+      throw new Error('Not connected to Chrome CDP.')
+    }
+    const previousActive = this.activePageId
+    const page = await this.context.newPage()
+    try {
+      await page.setViewportSize({ width, height: 900 })
+      await page.setContent(html, { waitUntil: 'load' })
+      return await page.screenshot({ type: 'jpeg', quality: 85, fullPage: true })
+    } finally {
+      await page.close().catch(() => {})
+      this.activePageId = previousActive
+    }
+  }
+
   async newTab(url?: string): Promise<TabInfo> {
     if (!this.context) {
       throw new Error('Not connected to Chrome CDP.')
