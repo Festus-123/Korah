@@ -5,6 +5,7 @@ import { ActionLoggerService } from '#services/action_logger'
 import { AgyBridgeService, type LocalBrainMode } from '#services/agy_bridge_service'
 import { CdpBrowserService, getChromeLaunchCommand } from '#services/cdp_browser_service'
 import { CliReplService, HELP_TEXT, type ParsedSlashCommand } from '#services/cli_repl_service'
+import { EvidenceUploaderService } from '#services/evidence_uploader_service'
 import { ExecutionEngineService } from '#services/execution_engine_service'
 import { NebulaWsService } from '#services/nebula_ws_service'
 import { SheetsClientService } from '#services/sheets_client_service'
@@ -194,6 +195,10 @@ export default class RunQa extends BaseCommand {
       engine: this.engine,
       sheets: this.sheets,
       actionLog: this.actionLog,
+      evidence: new EvidenceUploaderService({
+        apiKey: env.get('IMGBB_API_KEY'),
+        expirationSeconds: env.get('IMGBB_EXPIRATION_SECONDS'),
+      }),
       onLog: (level, message) => this.repl.log(level, message),
     })
 
@@ -201,6 +206,9 @@ export default class RunQa extends BaseCommand {
     this.repl.printPlain(`Brain mode         : ${this.brainMode.toUpperCase()}`)
     this.repl.printPlain(`Chrome launch command: ${getChromeLaunchCommand(this.resolvedCdpPort)}`)
     this.repl.printPlain(`Action log file    : ${this.actionLog.textLogPath}`)
+    this.repl.printPlain(
+      `Evidence upload    : ${env.get('IMGBB_API_KEY') ? 'imgbb (failures only)' : 'disabled (set IMGBB_API_KEY)'}`
+    )
     this.repl.printPlain('Type /help for available commands.\n')
 
     if (this.autoConnect) {

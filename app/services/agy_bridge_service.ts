@@ -4,6 +4,11 @@ import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { ActionLoggerService } from '#services/action_logger'
 import type { CdpBrowserService } from '#services/cdp_browser_service'
+import {
+  type EvidenceUploaderService,
+  isHttpUrl,
+  isLocalImagePath,
+} from '#services/evidence_uploader_service'
 import type { ExecutionEngineService } from '#services/execution_engine_service'
 import type { SheetsClientService } from '#services/sheets_client_service'
 import type {
@@ -26,6 +31,8 @@ export interface AgyBridgeOptions {
   engine: ExecutionEngineService
   sheets: SheetsClientService
   actionLog: ActionLoggerService
+  /** imgbb uploader for failure screenshots (Evidence column). Optional. */
+  evidence?: EvidenceUploaderService
   onLog?: (level: 'INFO' | 'AGENT' | 'WARN' | 'ERROR', message: string) => void
 }
 
@@ -33,6 +40,13 @@ export interface AgyBridgeOptions {
  * Localhost-only HTTP control server allowing Agy or Claude Code to drive the
  * live Chrome CDP session, inspect snapshots/elements, save `.zip` traces, and
  * sync Google Sheets (`example.code.gs`) when `QA_BRAIN_MODE` is `agy` or `claude`.
+ *
+ * Evidence policy enforced on `/sheets/update`:
+ *  - `Pass`          -> Evidence column is cleared (no screenshot, no trace).
+ *  - `Fail`/`Blocked` -> Evidence must be an image URL. Local image paths are
+ *    uploaded to imgbb; `.zip`/other local paths are replaced by the screenshot
+ *    URL captured at `/run/finish` (or `/evidence/upload`) for that test ID.
+ *  Local `.zip` traces are still saved under `traces/` for debugging only.
  */
 export class AgyBridgeService {
   private server: http.Server | null = null
@@ -40,6 +54,8 @@ export class AgyBridgeService {
   private stepCounter = 0
   private readonly brainMode: LocalBrainMode
   private readonly tag: string
+  /** Latest uploaded evidence URL keyed by test ID (and run ID). */
+  private readonly evidenceUrls = new Map<string, string>()
 
   constructor(private readonly options: AgyBridgeOptions) {
     this.boundPort = options.port ?? 3344
@@ -241,25 +257,86 @@ export class AgyBridgeService {
           runId?: string
           verdict?: RunVerdict
           summary?: string
+          /** Tab showing the failure (e.g. a 404 tab opened by a link). Defaults to the run's tab. */
+          evidenceTabIndex?: number
         }
-        const runId = body.runId ?? this.options.engine.currentRun?.runId
+        const current = this.options.engine.currentRun
+        const runId = body.runId ?? current?.runId
         if (!runId) {
           this.sendJson(res, 400, { ok: false, error: 'No active runId to finish.' })
           return
         }
         const verdict: RunVerdict = body.verdict ?? 'PASS'
+        const testId = current && current.runId === runId ? current.testId : undefined
+
+        // Failing runs: capture the failure screen and upload it BEFORE the trace is closed.
+        let evidenceUrl: string | null = null
+        let evidenceError: string | undefined
+        if (verdict !== 'PASS') {
+          try {
+            evidenceUrl = await this.captureAndUploadEvidence(
+              body.evidenceTabIndex ?? current?.activeTabIndex,
+              `${testId ?? runId}-${verdict.toLowerCase()}`
+            )
+            if (evidenceUrl) {
+              this.rememberEvidence(evidenceUrl, testId, runId)
+            }
+          } catch (error) {
+            evidenceError = error instanceof Error ? error.message : String(error)
+            this.options.onLog?.('WARN', `[${this.tag}] Evidence upload failed: ${evidenceError}`)
+          }
+        }
+
         const tracePath = await this.options.engine.finishRun(runId, verdict)
         this.options.actionLog.record({
           direction: 'IN',
           event: `${this.tag.toUpperCase()}_RUN_FINISH`,
           runId,
-          detail: { verdict, summary: body.summary, tracePath },
+          detail: { verdict, summary: body.summary, tracePath, evidenceUrl, evidenceError },
         })
         this.options.onLog?.(
           verdict === 'PASS' ? 'INFO' : 'WARN',
-          `[${this.tag}] Run ${runId} finished: ${verdict}${tracePath ? ` | trace: ${tracePath}` : ''}`
+          `[${this.tag}] Run ${runId} finished: ${verdict}` +
+            (evidenceUrl ? ` | evidence: ${evidenceUrl}` : '')
         )
-        this.sendJson(res, 200, { ok: true, runId, verdict, tracePath })
+        this.sendJson(res, 200, {
+          ok: true,
+          runId,
+          verdict,
+          tracePath,
+          evidenceUrl,
+          ...(evidenceError ? { evidenceError } : {}),
+        })
+        return
+      }
+
+      if (method === 'POST' && route === '/evidence/upload') {
+        const body = (await this.readJsonBody(req)) as {
+          testId?: string
+          runId?: string
+          tabIndex?: number
+          /** Local image to upload instead of a fresh screenshot (e.g. a cropped zoom). */
+          filePath?: string
+          name?: string
+        }
+        const uploader = this.requireUploader()
+        const name = body.name ?? body.testId ?? body.runId ?? `${this.brainMode}-evidence`
+        let evidenceUrl: string | null
+        if (body.filePath) {
+          evidenceUrl = await uploader.uploadFile(body.filePath, name)
+        } else {
+          this.requireBrowser()
+          evidenceUrl = await this.captureAndUploadEvidence(body.tabIndex, name)
+        }
+        if (evidenceUrl) {
+          this.rememberEvidence(evidenceUrl, body.testId, body.runId)
+        }
+        this.options.actionLog.record({
+          direction: 'OUT',
+          event: `${this.tag.toUpperCase()}_EVIDENCE_UPLOAD`,
+          detail: { testId: body.testId, runId: body.runId, evidenceUrl },
+        })
+        this.sendJson(res, 200, { ok: Boolean(evidenceUrl), evidenceUrl })
         return
       }
 
@@ -289,21 +366,27 @@ export class AgyBridgeService {
           sheet?: string
           data: SheetUpdateResultData
         }
+        const { data, warnings } = await this.applyEvidencePolicy(body.id, body.data ?? {})
         const result = await this.options.sheets.updateTestResult(
           { rowNumber: body.rowNumber, id: body.id },
-          body.data ?? {},
+          data,
           body.sheet
         )
         this.options.actionLog.record({
           direction: 'OUT',
           event: `${this.tag.toUpperCase()}_SHEETS_UPDATE`,
-          detail: { id: body.id, rowNumber: body.rowNumber, sheet: body.sheet, data: body.data },
+          detail: { id: body.id, rowNumber: body.rowNumber, sheet: body.sheet, data, warnings },
         })
         this.options.onLog?.(
           'INFO',
-          `[${this.tag}] Updated Sheet row ${body.id ?? body.rowNumber} -> ${body.data?.status ?? 'updated'}`
+          `[${this.tag}] Updated Sheet row ${body.id ?? body.rowNumber} -> ${data.status ?? 'updated'}`
         )
-        this.sendJson(res, 200, { ok: true, result })
+        this.sendJson(res, 200, {
+          ok: true,
+          result,
+          evidence: data.evidence,
+          ...(warnings.length ? { warnings } : {}),
+        })
         return
       }
 
@@ -337,6 +420,88 @@ export class AgyBridgeService {
     if (!this.options.browser.isConnected) {
       throw new Error('Chrome CDP is not connected.')
     }
+  }
+
+  private requireUploader(): EvidenceUploaderService {
+    if (!this.options.evidence?.isConfigured) {
+      throw new Error('Evidence upload is not configured (set IMGBB_API_KEY in qa-worker/.env).')
+    }
+    return this.options.evidence
+  }
+
+  private rememberEvidence(url: string, testId?: string, runId?: string): void {
+    if (testId) {
+      this.evidenceUrls.set(testId.trim().toUpperCase(), url)
+    }
+    if (runId) {
+      this.evidenceUrls.set(`run:${runId}`, url)
+    }
+  }
+
+  /** Screenshot the given tab and upload it. Returns null when no uploader is configured. */
+  private async captureAndUploadEvidence(
+    tabIndex: number | undefined,
+    name: string
+  ): Promise<string | null> {
+    if (!this.options.evidence?.isConfigured || !this.options.browser.isConnected) {
+      return null
+    }
+    const snapshot = await this.options.browser.captureSnapshot(tabIndex, {
+      includeScreenshot: true,
+    })
+    if (!snapshot.screenshotB64) {
+      return null
+    }
+    await this.persistScreenshot(snapshot)
+    return this.options.evidence.uploadBase64(snapshot.screenshotB64, name)
+  }
+
+  /**
+   * Pass -> no evidence. Fail/Blocked -> evidence must be an http(s) image URL:
+   * local images are uploaded, `.zip`/other paths are swapped for the cached
+   * failure screenshot URL of that test (or cleared when none exists).
+   */
+  private async applyEvidencePolicy(
+    id: string | undefined,
+    input: SheetUpdateResultData
+  ): Promise<{ data: SheetUpdateResultData; warnings: string[] }> {
+    const data: SheetUpdateResultData = { ...input }
+    const warnings: string[] = []
+    const status = (data.status ?? '').toLowerCase()
+
+    if (status === 'pass') {
+      data.evidence = ''
+      return { data, warnings }
+    }
+    if (status !== 'fail' && status !== 'blocked') {
+      return { data, warnings }
+    }
+
+    const given = (data.evidence ?? '').trim()
+    if (isHttpUrl(given)) {
+      return { data, warnings }
+    }
+    if (isLocalImagePath(given) && this.options.evidence?.isConfigured) {
+      try {
+        data.evidence = await this.options.evidence.uploadFile(given, id)
+        if (id) this.rememberEvidence(data.evidence, id)
+        return { data, warnings }
+      } catch (error) {
+        warnings.push(
+          `Could not upload ${given}: ${error instanceof Error ? error.message : error}`
+        )
+      }
+    }
+    const cached = id ? this.evidenceUrls.get(id.trim().toUpperCase()) : undefined
+    if (cached) {
+      data.evidence = cached
+    } else {
+      data.evidence = ''
+      warnings.push(
+        `No evidence URL for ${id ?? 'this row'}: finish the run with a non-PASS verdict or call /evidence/upload first.`
+      )
+    }
+    return { data, warnings }
   }
 
   private stripScreenshot(snapshot: DomSnapshotPayload): Omit<DomSnapshotPayload, 'screenshotB64'> {

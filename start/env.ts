@@ -30,4 +30,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   QA_SHEET_SECRET: Env.schema.string.optional(),
   QA_SHEET_TOKEN: Env.schema.string.optional(),
   QA_DETERMINISTIC_SCREENSHOTS: Env.schema.boolean.optional(),
+
+  // Evidence uploads (failure screenshots -> imgbb URL in the Sheet's Evidence column)
+  IMGBB_API_KEY: Env.schema.string.optional(),
+  IMGBB_EXPIRATION_SECONDS: Env.schema.number.optional(),
 })
