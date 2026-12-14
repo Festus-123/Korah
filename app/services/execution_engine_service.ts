@@ -342,16 +342,22 @@ export class ExecutionEngineService {
     }
   }
 
-  private resolveTargetLocator(tabIndex: number, target?: string): Locator {
+  /**
+   * Resolve an element ref (`e12`) or CSS/Playwright selector. Actions act on the
+   * first match; pass `all: true` to get every match (needed for `count`).
+   */
+  private resolveTargetLocator(
+    tabIndex: number,
+    target?: string,
+    options: { all?: boolean } = {}
+  ): Locator {
     if (!target || !target.trim()) {
       throw new Error('Action requires a target selector or element ref.')
     }
     const page: Page = this.browser.getPage(tabIndex)
     const refEntry = this.browser.resolveElementRef(tabIndex, target)
-    if (refEntry) {
-      return page.locator(refEntry.selector).first()
-    }
-    return page.locator(target).first()
+    const locator = page.locator(refEntry ? refEntry.selector : target)
+    return options.all ? locator : locator.first()
   }
 
   private async runAssertion(
@@ -393,7 +399,8 @@ export class ExecutionEngineService {
 
     if (op === 'count') {
       const want = Number.parseInt(expected ?? '1', 10)
-      const actual = await locator.count()
+      // Count every match, not just the first (resolveTargetLocator narrows to .first()).
+      const actual = await this.resolveTargetLocator(tabIndex, target, { all: true }).count()
       if (actual !== want) {
         throw new Error(`Expected count ${want} for "${target}", got ${actual}.`)
       }

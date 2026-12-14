@@ -7,7 +7,7 @@ export type TestMode = 'DETERMINISTIC' | 'EXPLORATORY'
 
 export type SheetTestStatus = 'Not Tested' | 'Pass' | 'Fail' | 'Blocked'
 
-export type SheetSeverity = 'Critical' | 'Major' | 'Minor' | 'Trivial' | ''
+export type SheetSeverity = 'Critical' | 'High' | 'Medium' | 'Low' | ''
 
 export type RunVerdict = 'PASS' | 'FAIL' | 'INTERVENED' | 'ABORTED'
 
