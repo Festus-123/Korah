@@ -37,19 +37,19 @@ Korah is an [AdonisJS](https://adonisjs.com/) 6 command-line application. When i
 
 ### Bridge endpoints
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /claude/status` | Chrome connection, sheet configuration, open tabs, active run |
-| `GET /claude/tabs` | List open Chrome tabs |
-| `GET /claude/snapshot` | Accessibility tree with element refs (`e1`, `e2`, ...) and optional screenshot |
-| `POST /claude/run/start` | Start a run and Playwright tracing |
-| `POST /claude/action` | Execute one step: `click`, `fill`, `goto`, `new_tab`, `switch_tab`, `press`, `wait`, `assert` |
-| `POST /claude/run/finish` | Stop tracing, build and upload evidence for non-pass verdicts |
-| `POST /claude/evidence/upload` | Build and upload an evidence composite on demand |
-| `GET /claude/sheets/tabs` | List sheet tabs |
-| `GET /claude/sheets/cases` | Fetch test cases |
-| `POST /claude/sheets/update` | Write a result to a case row |
-| `POST /claude/sheets/add` | Add a new case |
+| Endpoint                       | Purpose                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------- |
+| `GET /claude/status`           | Chrome connection, sheet configuration, open tabs, active run                                 |
+| `GET /claude/tabs`             | List open Chrome tabs                                                                         |
+| `GET /claude/snapshot`         | Accessibility tree with element refs (`e1`, `e2`, ...) and optional screenshot                |
+| `POST /claude/run/start`       | Start a run and Playwright tracing                                                            |
+| `POST /claude/action`          | Execute one step: `click`, `fill`, `goto`, `new_tab`, `switch_tab`, `press`, `wait`, `assert` |
+| `POST /claude/run/finish`      | Stop tracing, build and upload evidence for non-pass verdicts                                 |
+| `POST /claude/evidence/upload` | Build and upload an evidence composite on demand                                              |
+| `GET /claude/sheets/tabs`      | List sheet tabs                                                                               |
+| `GET /claude/sheets/cases`     | Fetch test cases                                                                              |
+| `POST /claude/sheets/update`   | Write a result to a case row                                                                  |
+| `POST /claude/sheets/add`      | Add a new case                                                                                |
 
 The bridge binds to localhost only. Do not expose it to a network.
 
@@ -74,7 +74,7 @@ cp .env.example .env       # then fill in the values
    ```bash
    node ace generate:key
    ```
-2. **Deploy the sheet script.** Open your Google Sheet, go to *Extensions > Apps Script*,
+2. **Deploy the sheet script.** Open your Google Sheet, go to _Extensions > Apps Script_,
    paste the sheet script, set a secret token, and deploy it as a web app. Put the web app URL
    in `QA_SHEET_WEBAPP_URL` and the token in `QA_SHEET_SECRET`.
 3. **Start Chrome with the debugger on a dedicated profile.** Recent Chrome versions refuse
@@ -82,9 +82,11 @@ cp .env.example .env       # then fill in the values
    Korah prints the exact command for your OS if it cannot find the debugger.
 
    Windows example:
+
    ```powershell
    & "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:USERPROFILE\korah-chrome-profile"
    ```
+
 4. **Start Korah:**
    ```bash
    node ace run:qa --auto-connect --brain claude
@@ -123,19 +125,34 @@ Tip: `scrcpy -s <serial>` in another terminal mirrors the screen if you need to 
 CAPTCHA or payment by hand. Limits: plain ASCII typing only, and screens with video or
 animations may fall back to a screenshot. See `CHANGELOG.md`.
 
+### Email codes and test accounts on a phone
+
+Sign-up and login flows usually email a code. During a mobile run, Claude can ask Korah to open a
+single Chrome tab on the public Mailinator inbox and read the newest message, without leaving the
+app:
+
+```bash
+curl -X POST localhost:3344/claude/mail/mark -d '{"address":"mtester001@mailinator.com"}'   # before tapping "Send code"
+curl -X POST localhost:3344/claude/mail/wait -d '{"address":"mtester001@mailinator.com","timeoutSec":90}'
+```
+
+The reply lists `codes` and `links`. New accounts are written to `credentials.md` with a `[MOBILE]`
+tag through `POST /claude/credentials/mobile`. Mailinator inboxes are public, so use them only for
+throwaway test accounts.
+
 ## Configuration
 
 All settings live in `.env`. See [`.env.example`](.env.example) for the full list.
 
-| Variable | Meaning |
-|---|---|
-| `QA_BRAIN_MODE` | `claude`, `agy` or `nebula` |
-| `QA_BRIDGE_PORT` | Port for the localhost bridge (default `3344`) |
-| `QA_CDP_PORT` | Chrome remote debugging port (default `9222`) |
-| `QA_SHEET_WEBAPP_URL` | Apps Script web app URL |
-| `QA_SHEET_SECRET` | Token the web app expects |
+| Variable                       | Meaning                                               |
+| ------------------------------ | ----------------------------------------------------- |
+| `QA_BRAIN_MODE`                | `claude`, `agy` or `nebula`                           |
+| `QA_BRIDGE_PORT`               | Port for the localhost bridge (default `3344`)        |
+| `QA_CDP_PORT`                  | Chrome remote debugging port (default `9222`)         |
+| `QA_SHEET_WEBAPP_URL`          | Apps Script web app URL                               |
+| `QA_SHEET_SECRET`              | Token the web app expects                             |
 | `QA_DETERMINISTIC_SCREENSHOTS` | Set `false` to skip screenshots in deterministic runs |
-| `IMGBB_API_KEY` | Enables uploading failure evidence |
+| `IMGBB_API_KEY`                | Enables uploading failure evidence                    |
 
 `.env`, `logs/` and `traces/` are git-ignored. Logs redact secrets and strip base64 screenshots,
 but treat them as sensitive anyway.

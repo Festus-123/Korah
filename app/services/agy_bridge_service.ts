@@ -32,6 +32,9 @@ import type {
   TestMode,
 } from '#types/protocol'
 
+import type { MailinatorHelper } from '#services/mail_helper'
+import type { CredentialsLog } from '#services/credentials_log'
+
 export type LocalBrainMode = 'agy' | 'claude'
 
 export interface AgyBridgeOptions {
@@ -44,6 +47,10 @@ export interface AgyBridgeOptions {
   platform?: 'desktop' | 'mobile'
   sheets: SheetsClientService
   actionLog: ActionLoggerService
+  /** Mailinator tab helper (mobile runs): fetch emailed codes/links. Optional. */
+  mail?: MailinatorHelper
+  /** Private credentials file writer (mobile accounts). Optional. */
+  credentials?: CredentialsLog
   /** imgbb uploader for failure screenshots (Evidence column). Optional. */
   evidence?: EvidenceUploaderService
   onLog?: (level: 'INFO' | 'AGENT' | 'WARN' | 'ERROR', message: string) => void
@@ -139,6 +146,7 @@ export class AgyBridgeService {
           bridgeUrl: this.baseUrl,
           cdpConnected: this.options.browser.isConnected,
           deviceConnected: this.options.browser.isConnected,
+          mailReady: Boolean(this.options.mail),
           cdpPort: this.options.cdpPort ?? 9222,
           sheetsConfigured: this.options.sheets.isConfigured,
           tabs,
@@ -446,6 +454,32 @@ export class AgyBridgeService {
         return
       }
 
+      if (method === 'POST' && route === '/sheets/rewrite') {
+        const body = (await this.readJsonBody(req)) as {
+          sheet?: string
+          rowNumber?: number
+          id?: string
+          data: SheetAddCaseData
+        }
+        const result = await this.options.sheets.rewriteTestCase(
+          { rowNumber: body.rowNumber, id: body.id },
+          body.data ?? {},
+          body.sheet
+        )
+        this.options.actionLog.record({
+          direction: 'OUT',
+          event: `${this.tag.toUpperCase()}_SHEETS_REWRITE`,
+          detail: { sheet: body.sheet, id: result.id, rowNumber: result.rowNumber },
+        })
+        this.sendJson(res, 200, { ok: true, result })
+        return
+      }
+
+      if (route.startsWith('/mail/') || route.startsWith('/credentials/')) {
+        await this.handleMailAndCredentials(req, res, method, route, url)
+        return
+      }
+
       this.sendJson(res, 404, { ok: false, error: `Unknown route ${method} ${url.pathname}` })
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -639,6 +673,98 @@ export class AgyBridgeService {
     const filePath = path.join(this.options.actionLog.logsDir, `latest-snapshot.${ext}`)
     await writeFile(filePath, bytes)
     return filePath
+  }
+
+  /**
+   * Mobile helpers: Mailinator codes (one dedicated Chrome tab) and the private
+   * credentials file. Passwords are written to the file but never echoed back.
+   */
+  private async handleMailAndCredentials(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    route: string,
+    url: URL
+  ): Promise<void> {
+    const mail = this.options.mail
+    const creds = this.options.credentials
+    if (route.startsWith('/mail/')) {
+      if (!mail) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error: 'Mail helper is not enabled (mobile platform only).',
+        })
+        return
+      }
+      if (method === 'GET' && route === '/mail/inbox') {
+        this.sendJson(res, 200, await mail.inbox(url.searchParams.get('address') ?? ''))
+        return
+      }
+      const body = (method === 'POST' ? await this.readJsonBody(req) : {}) as {
+        address?: string
+        timeoutSec?: number
+        subjectContains?: string
+        fromContains?: string
+      }
+      if (method === 'POST' && route === '/mail/mark') {
+        this.sendJson(res, 200, await mail.mark(body.address ?? ''))
+        return
+      }
+      if (method === 'POST' && route === '/mail/wait') {
+        const result = await mail.wait(body.address ?? '', {
+          timeoutSec: body.timeoutSec,
+          subjectContains: body.subjectContains,
+          fromContains: body.fromContains,
+        })
+        this.options.actionLog.record({
+          direction: 'SYS',
+          event: 'MAIL_WAIT',
+          detail: { address: body.address, found: result.found, codes: result.codes.length },
+        })
+        this.sendJson(res, 200, result)
+        return
+      }
+    }
+    if (route.startsWith('/credentials/')) {
+      if (!creds) {
+        this.sendJson(res, 400, { ok: false, error: 'Credentials log is not enabled.' })
+        return
+      }
+      if (method === 'GET' && route === '/credentials/mobile/next') {
+        const next = creds.suggest()
+        // the suggested password follows the documented pattern; it is returned so the app can be filled
+        this.sendJson(res, 200, { ok: true, ...next, used: creds.list().count })
+        return
+      }
+      if (method === 'POST' && route === '/credentials/mobile') {
+        const body = (await this.readJsonBody(req)) as {
+          email?: string
+          password?: string
+          app?: string
+          status?: string
+          note?: string
+        }
+        const result = creds.add({
+          email: body.email ?? '',
+          password: body.password ?? '',
+          app: body.app ?? '',
+          status: body.status ?? 'created',
+          note: body.note,
+        })
+        this.options.actionLog.record({
+          direction: 'SYS',
+          event: 'CREDENTIALS_LOGGED',
+          detail: {
+            platform: 'mobile',
+            email: body.email,
+            result: result.ok ? result.action : 'rejected',
+          },
+        })
+        this.sendJson(res, result.ok ? 200 : 400, { ...result, file: creds.file, tag: 'MOBILE' })
+        return
+      }
+    }
+    this.sendJson(res, 404, { ok: false, error: `Unknown route ${method} ${url.pathname}` })
   }
 
   private async readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {

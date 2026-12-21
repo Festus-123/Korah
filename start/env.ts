@@ -44,6 +44,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   KEEP_SCREEN_AWAKE: Env.schema.boolean.optional(),
   MOBILE_DOMAIN_ALLOWLIST: Env.schema.string.optional(),
   QA_REDACT_VALUES: Env.schema.string.optional(),
+  CREDENTIALS_FILE: Env.schema.string.optional(),
+  CHROME_PATH: Env.schema.string.optional(),
 
   // Evidence uploads (failure screenshots -> imgbb URL in the Sheet's Evidence column)
   IMGBB_API_KEY: Env.schema.string.optional(),

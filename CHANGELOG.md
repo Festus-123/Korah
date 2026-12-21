@@ -7,6 +7,7 @@ All notable changes to Korah are documented here. The format follows
 ## [1.0.2] - Android phone over USB
 
 ### Added
+
 - `--platform <desktop|mobile>` flag and `KORAH_PLATFORM` in `.env`. Precedence: flag, then
   `.env`, then `desktop`, so existing setups are unchanged. Invalid values are rejected.
 - `--device <serial>` (overrides `ANDROID_SERIAL`) and `--setup` (asks desktop vs mobile and
@@ -23,7 +24,18 @@ All notable changes to Korah are documented here. The format follows
   same `/claude/*` endpoints work on mobile (plus `swipe`, `back`, `home`, `key` actions).
 - Unit tests for the new platform selection, parsers, escaping, serialisation and driver.
 
+### Added (mobile mail + accounts)
+
+- Mobile runs can fetch emailed codes: `POST /claude/mail/mark`, `POST /claude/mail/wait` and
+  `GET /claude/mail/inbox` drive one dedicated Chrome tab on the public Mailinator inbox (Chrome
+  is attached over CDP, and launched if it is not running) and return the code(s) and link(s).
+- `GET /claude/credentials/mobile/next` and `POST /claude/credentials/mobile` log accounts into
+  `credentials.md` under a `[MOBILE]` section (`mtesterNNN@mailinator.com`, max 5, passwords are
+  written to the file only and never returned).
+- `CREDENTIALS_FILE` and `CHROME_PATH` settings.
+
 ### Notes
+
 - Mobile runs need a local brain (`--brain claude` or `agy`); the Nebula WebSocket brain is
   desktop-only for now.
 - No Playwright trace on mobile; evidence is a real phone screenshot in the same composite.
@@ -31,10 +43,12 @@ All notable changes to Korah are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+
 - Open-source project files: `README.md`, `LICENSE` (MIT), `CONTRIBUTING.md`,
   `CODE_OF_CONDUCT.md`, `SECURITY.md` and this changelog.
 
 ### Changed
+
 - Renamed the project from `qa-worker` to **Korah**: package name, CLI prompt (`korah> `),
   help text, log file (`logs/korah.log`) and default worker id (`local-korah`).
 - Kept the `QA_*` environment variable names and the Nebula WebSocket route `/qa-worker`
@@ -42,6 +56,7 @@ All notable changes to Korah are documented here. The format follows
 - Package license changed from `UNLICENSED` to `MIT`.
 
 ### Planned (v1.0.3)
+
 - Agent-driven operation served over MCP, with the HTTP bridge kept as a fallback.
 - Preflight that launches Chrome and validates the sheet connection.
 - Prompted, hidden-input setup for sheet and docs web app URL and token (no hardcoded values),
@@ -55,6 +70,7 @@ All notable changes to Korah are documented here. The format follows
 ## [0.0.0] - Initial development
 
 ### Added
+
 - AdonisJS command `run:qa` that attaches to Chrome over the DevTools Protocol.
 - Localhost HTTP bridge (`/claude/*`) for tabs, snapshots, actions, runs and evidence.
 - Execution engine with `click`, `fill`, `goto`, `new_tab`, `switch_tab`, `press`, `wait` and

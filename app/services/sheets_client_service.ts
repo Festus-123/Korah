@@ -107,6 +107,24 @@ export class SheetsClientService {
     })
   }
 
+  /** Rewrites an existing case in place (all columns incl. ID). Needs the `update_case` Apps Script action. */
+  async rewriteTestCase(
+    identifier: { rowNumber?: number; id?: string },
+    data: SheetAddCaseData,
+    sheet?: string
+  ): Promise<AppsScriptResponse> {
+    if (!identifier.rowNumber && !identifier.id) {
+      throw new Error('rewriteTestCase requires either rowNumber or id.')
+    }
+    return this.postAction({
+      action: 'update_case',
+      ...(sheet ? { sheet: sheet.trim() } : {}),
+      ...(identifier.rowNumber ? { rowNumber: identifier.rowNumber } : {}),
+      ...(identifier.id ? { id: identifier.id } : {}),
+      data,
+    })
+  }
+
   async addTestCase(data: SheetAddCaseData, sheet?: string): Promise<AppsScriptResponse> {
     return this.postAction({
       action: 'add_case',

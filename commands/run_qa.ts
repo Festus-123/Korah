@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { BaseCommand, flags } from '@adonisjs/core/ace'
 import type { CommandOptions } from '@adonisjs/core/types/ace'
 import env from '#start/env'
@@ -6,6 +7,8 @@ import { AgyBridgeService, type LocalBrainMode } from '#services/agy_bridge_serv
 import { AndroidAdbDriver } from '#drivers/android_adb_driver'
 import { DriverBrowserAdapter, DriverExecutionEngine } from '#drivers/driver_ports'
 import { HeadlessHtmlRenderer } from '#drivers/html_renderer'
+import { MailinatorHelper } from '#services/mail_helper'
+import { CredentialsLog } from '#services/credentials_log'
 import type { BrowserPort, EnginePort, Platform } from '#drivers/types'
 import { CdpBrowserService, getChromeLaunchCommand } from '#services/cdp_browser_service'
 import {
@@ -84,6 +87,8 @@ export default class RunQa extends BaseCommand {
   private platformName: Platform = 'desktop'
   private androidDriver: AndroidAdbDriver | null = null
   private renderer: HeadlessHtmlRenderer | null = null
+  private mailHelper?: MailinatorHelper
+  private credentialsLog?: CredentialsLog
   private mobileEngine: DriverExecutionEngine | null = null
   private nebula!: NebulaWsService
   private sheets!: SheetsClientService
@@ -274,6 +279,8 @@ export default class RunQa extends BaseCommand {
       port: this.resolvedBridgePort,
       cdpPort: this.resolvedCdpPort,
       platform: this.platformName,
+      mail: this.mailHelper,
+      credentials: this.credentialsLog,
       browser: this.browser,
       engine: this.engine,
       sheets: this.sheets,
@@ -710,6 +717,14 @@ export default class RunQa extends BaseCommand {
       onLog: (level, message) => this.repl?.log(level, message),
     })
     this.renderer = new HeadlessHtmlRenderer()
+    // Mobile runs also need email codes: a dedicated Chrome tab on Mailinator, opened only on demand.
+    this.mailHelper = new MailinatorHelper({
+      cdpPort: this.resolvedCdpPort,
+      onLog: (level, message) => this.repl?.log(level, message),
+    })
+    this.credentialsLog = new CredentialsLog(
+      path.resolve(env.get('CREDENTIALS_FILE') ?? 'secrets/credentials.md')
+    )
     const label = cfg.config.appPackage
     this.mobileEngine = new DriverExecutionEngine(this.androidDriver, label, {
       deterministicScreenshots: this.deterministicScreenshots,
@@ -743,6 +758,7 @@ export default class RunQa extends BaseCommand {
     await this.nebula.disconnect()
     await this.browser.disconnect()
     await this.renderer?.close()
+    await this.mailHelper?.close()
     await this.actionLog.flush()
     await this.terminate()
   }
