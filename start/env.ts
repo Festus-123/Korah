@@ -18,7 +18,7 @@ export default await Env.create(new URL('../', import.meta.url), {
   HOST: Env.schema.string({ format: 'host' }),
   LOG_LEVEL: Env.schema.string(),
 
-  // QA-Worker settings (optional at boot; overridable via `node ace run:qa` flags)
+  // Korah settings (optional at boot; overridable via `node ace run:qa` flags)
   QA_BRAIN_MODE: Env.schema.enum.optional(['nebula', 'agy', 'claude'] as const),
   QA_AGY_PORT: Env.schema.number.optional(),
   QA_BRIDGE_PORT: Env.schema.number.optional(),

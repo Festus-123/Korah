@@ -55,7 +55,7 @@ export class EvidenceUploaderService {
   /** Upload a base64-encoded image (no `data:` prefix) and return its direct URL. */
   async uploadBase64(imageB64: string, name: string): Promise<string> {
     if (!this.isConfigured) {
-      throw new Error('Evidence upload is not configured (set IMGBB_API_KEY in qa-worker/.env).')
+      throw new Error('Evidence upload is not configured (set IMGBB_API_KEY in korah/.env).')
     }
     const url = new URL(this.endpoint)
     url.searchParams.set('key', this.apiKey)

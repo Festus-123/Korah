@@ -12,7 +12,7 @@ export interface ActionLogEntry {
 }
 
 /**
- * Persists structured action and protocol logs to `qa-worker/logs/` so every
+ * Persists structured action and protocol logs to `korah/logs/` so every
  * `/run`, `/explore`, WS frame, and Playwright execution can be inspected.
  */
 export class ActionLoggerService {
@@ -23,7 +23,7 @@ export class ActionLoggerService {
 
   constructor(logsDir?: string) {
     this.logsDir = logsDir ?? path.resolve(process.cwd(), 'logs')
-    this.textLogPath = path.join(this.logsDir, 'qa-worker.log')
+    this.textLogPath = path.join(this.logsDir, 'korah.log')
     this.jsonlLogPath = path.join(this.logsDir, 'actions.jsonl')
   }
 

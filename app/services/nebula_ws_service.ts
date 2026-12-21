@@ -47,7 +47,7 @@ export class NebulaWsService {
   private readonly maxReconnectMs: number
 
   constructor(private readonly options: NebulaWsOptions) {
-    this.workerId = options.workerId ?? 'local-qa-worker'
+    this.workerId = options.workerId ?? 'local-korah'
     this.heartbeatMs = options.heartbeatMs ?? 25_000
     this.maxReconnectMs = options.maxReconnectMs ?? 30_000
   }

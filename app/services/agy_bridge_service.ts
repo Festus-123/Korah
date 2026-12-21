@@ -456,7 +456,7 @@ export class AgyBridgeService {
 
   private requireUploader(): EvidenceUploaderService {
     if (!this.options.evidence?.isConfigured) {
-      throw new Error('Evidence upload is not configured (set IMGBB_API_KEY in qa-worker/.env).')
+      throw new Error('Evidence upload is not configured (set IMGBB_API_KEY in korah/.env).')
     }
     return this.options.evidence
   }

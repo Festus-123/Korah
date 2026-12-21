@@ -13,7 +13,7 @@ import type { NebulaToWorkerMessage } from '#types/protocol'
 
 export default class RunQa extends BaseCommand {
   static commandName = 'run:qa'
-  static description = 'Start the interactive local QA-Worker CLI and Chrome CDP bridge'
+  static description = 'Start the interactive local Korah CLI and Chrome CDP bridge'
 
   static options: CommandOptions = {
     startApp: true,
@@ -74,7 +74,7 @@ export default class RunQa extends BaseCommand {
       this.bridgePort ?? this.agyPort ?? env.get('QA_BRIDGE_PORT') ?? env.get('QA_AGY_PORT') ?? 3344
     const wsUrl = (this.nebulaUrl ?? env.get('QA_NEBULA_URL') ?? '').trim()
     const token = (this.token ?? env.get('QA_NEBULA_TOKEN') ?? '').trim()
-    const workerId = (env.get('QA_WORKER_ID') ?? 'local-qa-worker').trim()
+    const workerId = (env.get('QA_WORKER_ID') ?? 'local-korah').trim()
     const sheetWebAppUrl = (this.sheetUrl ?? env.get('QA_SHEET_WEBAPP_URL') ?? '').trim()
     const sheetSecret = (env.get('QA_SHEET_SECRET') ?? env.get('QA_SHEET_TOKEN') ?? '').trim()
     this.deterministicScreenshots = this.noDeterministicScreenshots
@@ -82,7 +82,7 @@ export default class RunQa extends BaseCommand {
       : (env.get('QA_DETERMINISTIC_SCREENSHOTS') ?? true)
 
     this.browser = new CdpBrowserService()
-    this.repl = new CliReplService('qa-worker> ')
+    this.repl = new CliReplService('korah> ')
     this.sheets = new SheetsClientService({ webAppUrl: sheetWebAppUrl, token: sheetSecret })
     this.actionLog = new ActionLoggerService()
     this.actionLog.record({
@@ -202,7 +202,7 @@ export default class RunQa extends BaseCommand {
       onLog: (level, message) => this.repl.log(level, message),
     })
 
-    this.repl.printPlain('=== QA-Worker (Local Chrome CDP Hands) ===')
+    this.repl.printPlain('=== Korah (Local Chrome CDP Hands) ===')
     this.repl.printPlain(`Brain mode         : ${this.brainMode.toUpperCase()}`)
     this.repl.printPlain(`Chrome launch command: ${getChromeLaunchCommand(this.resolvedCdpPort)}`)
     this.repl.printPlain(`Action log file    : ${this.actionLog.textLogPath}`)
@@ -256,7 +256,7 @@ export default class RunQa extends BaseCommand {
         const tabs = this.browser.isConnected ? await this.browser.listTabs() : []
         await this.nebula.connect({
           type: 'WORKER_READY',
-          workerId: (env.get('QA_WORKER_ID') ?? 'local-qa-worker').trim(),
+          workerId: (env.get('QA_WORKER_ID') ?? 'local-korah').trim(),
           tabs,
         })
       } catch (error) {

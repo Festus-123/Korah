@@ -228,7 +228,7 @@ export function parseSlashCommand(line: string): ParsedSlashCommand | null {
 }
 
 export const HELP_TEXT = [
-  'Available QA-Worker Commands:',
+  'Available Korah Commands:',
   '  /help                              List all available commands',
   '  /connect                           Connect to local Chrome CDP & Nebula WS',
   '  /status                            Show Chrome CDP, Nebula WS, active tabs, and current run',
@@ -252,7 +252,7 @@ export class CliReplService {
   private rl: readline.Interface | null = null
   private closed = false
 
-  constructor(private readonly promptLabel = 'qa-worker> ') {}
+  constructor(private readonly promptLabel = 'korah> ') {}
 
   start(onCommand: (cmd: ParsedSlashCommand) => Promise<void> | void): Promise<void> {
     return new Promise((resolve) => {

@@ -8,7 +8,7 @@ test.group('ActionLoggerService', () => {
   test('writes readable log and jsonl while stripping base64 screenshots and secrets', async ({
     assert,
   }) => {
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qa-worker-log-test-'))
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'korah-log-test-'))
     try {
       const logger = new ActionLoggerService(tmpDir)
       logger.record({

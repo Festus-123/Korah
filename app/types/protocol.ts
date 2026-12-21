@@ -1,5 +1,5 @@
 /**
- * Shared JSON contract between the local QA-Worker (Hands) and Nebula (Brain),
+ * Shared JSON contract between the local Korah (Hands) and Nebula (Brain),
  * plus Google Sheets record structures.
  */
 
