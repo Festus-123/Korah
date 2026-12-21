@@ -4,6 +4,30 @@ All notable changes to Korah are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/) once it reaches a first release.
 
+## [1.0.2] - Android phone over USB
+
+### Added
+- `--platform <desktop|mobile>` flag and `KORAH_PLATFORM` in `.env`. Precedence: flag, then
+  `.env`, then `desktop`, so existing setups are unchanged. Invalid values are rejected.
+- `--device <serial>` (overrides `ANDROID_SERIAL`) and `--setup` (asks desktop vs mobile and
+  saves it to `.env`).
+- `KorahDriver` interface (`app/drivers/types.ts`), `DesktopWebDriver` over the unchanged Chrome
+  stack, and `AndroidAdbDriver`, which drives a real phone (or emulator) through `adb`.
+- Mobile preflight checklist: adb, device authorisation, target app, wake screen, animations
+  off for the run (restored on exit, including Ctrl+C), optional `pm clear` per case.
+- On-screen UI read through `uiautomator`, numbered `e1, e2, ...`; refs are cleared after every
+  action. Idle-state failures fall back to a screenshot and set `degraded`.
+- Safe `input text` escaping, refusal of non-ASCII text, redaction of typed secrets, a
+  foreground-app boundary warning and a Xiaomi/Redmi/POCO hint.
+- The local bridge and CLI now depend on small `BrowserPort` / `EnginePort` interfaces, so the
+  same `/claude/*` endpoints work on mobile (plus `swipe`, `back`, `home`, `key` actions).
+- Unit tests for the new platform selection, parsers, escaping, serialisation and driver.
+
+### Notes
+- Mobile runs need a local brain (`--brain claude` or `agy`); the Nebula WebSocket brain is
+  desktop-only for now.
+- No Playwright trace on mobile; evidence is a real phone screenshot in the same composite.
+
 ## [Unreleased]
 
 ### Added

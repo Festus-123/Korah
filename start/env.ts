@@ -31,6 +31,20 @@ export default await Env.create(new URL('../', import.meta.url), {
   QA_SHEET_TOKEN: Env.schema.string.optional(),
   QA_DETERMINISTIC_SCREENSHOTS: Env.schema.boolean.optional(),
 
+  // Platform selection and Android (ADB) settings. Mobile keys are only required when
+  // KORAH_PLATFORM=mobile (checked at run time, not at boot).
+  KORAH_PLATFORM: Env.schema.string.optional(),
+  APP_PACKAGE: Env.schema.string.optional(),
+  APP_APK_PATH: Env.schema.string.optional(),
+  ANDROID_SERIAL: Env.schema.string.optional(),
+  ADB_PATH: Env.schema.string.optional(),
+  ANDROID_AVD: Env.schema.string.optional(),
+  ANDROID_AUTO_START_EMULATOR: Env.schema.boolean.optional(),
+  RESET_APP_BEFORE_CASE: Env.schema.boolean.optional(),
+  KEEP_SCREEN_AWAKE: Env.schema.boolean.optional(),
+  MOBILE_DOMAIN_ALLOWLIST: Env.schema.string.optional(),
+  QA_REDACT_VALUES: Env.schema.string.optional(),
+
   // Evidence uploads (failure screenshots -> imgbb URL in the Sheet's Evidence column)
   IMGBB_API_KEY: Env.schema.string.optional(),
   IMGBB_EXPIRATION_SECONDS: Env.schema.number.optional(),

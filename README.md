@@ -96,6 +96,33 @@ cp .env.example .env       # then fill in the values
 > A sample Apps Script (`example.code.gs`) currently lives outside this repository. Moving a
 > template into the repo is part of the roadmap. Never commit a real secret token.
 
+## Android phone over USB (v1.0.2)
+
+Korah can run the same sheet-driven tests against a native Android app on a real phone.
+
+```bash
+# desktop Chrome (default, unchanged)
+node ace run:qa --brain claude --auto-connect --platform desktop
+
+# Android phone over USB
+node ace run:qa --brain claude --auto-connect --platform mobile
+node ace run:qa --brain claude --auto-connect --platform mobile --device <serial>
+```
+
+Set `APP_PACKAGE` in `.env` first. On start, Korah prints a preflight checklist and tells you
+what is missing. The phone needs:
+
+1. Developer options on (Settings, About phone, tap Build number 7 times).
+2. USB debugging on.
+3. USB mode set to file transfer, with a data cable.
+4. The computer authorised ("Allow USB debugging?", tick Always allow).
+5. Xiaomi, Redmi and POCO only: also "USB debugging (Security settings)" and "Install via USB".
+6. The screen unlocked and awake, and the app installed.
+
+Tip: `scrcpy -s <serial>` in another terminal mirrors the screen if you need to handle a 2FA code,
+CAPTCHA or payment by hand. Limits: plain ASCII typing only, and screens with video or
+animations may fall back to a screenshot. See `CHANGELOG.md`.
+
 ## Configuration
 
 All settings live in `.env`. See [`.env.example`](.env.example) for the full list.

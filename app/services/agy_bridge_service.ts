@@ -3,14 +3,17 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AddressInfo } from 'node:net'
 import type { ActionLoggerService } from '#services/action_logger'
-import type { CdpBrowserService } from '#services/cdp_browser_service'
+import type { BridgeActionMessage, BrowserPort, EnginePort } from '#drivers/types'
 import {
   type EvidenceUploaderService,
   isHttpUrl,
   isLocalImagePath,
 } from '#services/evidence_uploader_service'
 import { buildEvidenceHtml, type EvidenceImage, normalizeNotes } from '#services/evidence_composer'
-import type { ExecutionEngineService } from '#services/execution_engine_service'
+
+function isPngBase64(b64: string): boolean {
+  return b64.startsWith('iVBORw0KGgo')
+}
 
 function mimeFor(file: string): string {
   const ext = path.extname(file).toLowerCase()
@@ -22,8 +25,6 @@ function mimeFor(file: string): string {
 }
 import type { SheetsClientService } from '#services/sheets_client_service'
 import type {
-  ActionType,
-  AssertOperator,
   DomSnapshotPayload,
   RunVerdict,
   SheetAddCaseData,
@@ -37,8 +38,10 @@ export interface AgyBridgeOptions {
   brainMode?: LocalBrainMode
   port?: number
   cdpPort?: number
-  browser: CdpBrowserService
-  engine: ExecutionEngineService
+  browser: BrowserPort
+  engine: EnginePort
+  /** 'desktop' (Chrome CDP) or 'mobile' (Android over ADB). Defaults to desktop. */
+  platform?: 'desktop' | 'mobile'
   sheets: SheetsClientService
   actionLog: ActionLoggerService
   /** imgbb uploader for failure screenshots (Evidence column). Optional. */
@@ -132,8 +135,10 @@ export class AgyBridgeService {
         this.sendJson(res, 200, {
           ok: true,
           brainMode: this.brainMode,
+          platform: this.options.platform ?? 'desktop',
           bridgeUrl: this.baseUrl,
           cdpConnected: this.options.browser.isConnected,
+          deviceConnected: this.options.browser.isConnected,
           cdpPort: this.options.cdpPort ?? 9222,
           sheetsConfigured: this.options.sheets.isConfigured,
           tabs,
@@ -211,10 +216,10 @@ export class AgyBridgeService {
           runId?: string
           stepId?: string
           tabIndex?: number
-          action: ActionType
+          action: BridgeActionMessage['action']
           target?: string
           value?: string
-          assertOp?: AssertOperator
+          assertOp?: BridgeActionMessage['assertOp']
         }
         if (!body.action) {
           this.sendJson(res, 400, { ok: false, error: 'Missing required "action" field.' })
@@ -450,7 +455,11 @@ export class AgyBridgeService {
 
   private requireBrowser(): void {
     if (!this.options.browser.isConnected) {
-      throw new Error('Chrome CDP is not connected.')
+      throw new Error(
+        this.options.platform === 'mobile'
+          ? 'No Android device is connected.'
+          : 'Chrome CDP is not connected.'
+      )
     }
   }
 
@@ -502,8 +511,12 @@ export class AgyBridgeService {
       if (snapshot.screenshotB64) {
         await this.persistScreenshot(snapshot)
         images.push({
-          label: `Page screenshot${typeof opts.tabIndex === 'number' ? ` (tab ${opts.tabIndex})` : ''}`,
+          label:
+            this.options.platform === 'mobile'
+              ? 'Phone screenshot'
+              : `Page screenshot${typeof opts.tabIndex === 'number' ? ` (tab ${opts.tabIndex})` : ''}`,
           base64: snapshot.screenshotB64,
+          ...(isPngBase64(snapshot.screenshotB64) ? { mime: 'image/png' } : {}),
         })
       }
     }
@@ -522,7 +535,7 @@ export class AgyBridgeService {
     }
 
     try {
-      if (!this.options.browser.isConnected) throw new Error('Chrome not connected for composing')
+      if (!this.options.browser.isConnected) throw new Error('Not connected for composing')
       const html = buildEvidenceHtml({
         testId: opts.testId ?? opts.name,
         verdict: opts.verdict,
@@ -621,8 +634,10 @@ export class AgyBridgeService {
       return null
     }
     await mkdir(this.options.actionLog.logsDir, { recursive: true })
-    const filePath = path.join(this.options.actionLog.logsDir, 'latest-snapshot.jpg')
-    await writeFile(filePath, Buffer.from(snapshot.screenshotB64, 'base64'))
+    const bytes = Buffer.from(snapshot.screenshotB64, 'base64')
+    const ext = bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) ? 'png' : 'jpg'
+    const filePath = path.join(this.options.actionLog.logsDir, `latest-snapshot.${ext}`)
+    await writeFile(filePath, bytes)
     return filePath
   }
 

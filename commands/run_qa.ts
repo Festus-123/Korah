@@ -3,7 +3,18 @@ import type { CommandOptions } from '@adonisjs/core/types/ace'
 import env from '#start/env'
 import { ActionLoggerService } from '#services/action_logger'
 import { AgyBridgeService, type LocalBrainMode } from '#services/agy_bridge_service'
+import { AndroidAdbDriver } from '#drivers/android_adb_driver'
+import { DriverBrowserAdapter, DriverExecutionEngine } from '#drivers/driver_ports'
+import { HeadlessHtmlRenderer } from '#drivers/html_renderer'
+import type { BrowserPort, EnginePort, Platform } from '#drivers/types'
 import { CdpBrowserService, getChromeLaunchCommand } from '#services/cdp_browser_service'
+import {
+  buildMobileConfig,
+  formatMobileRequirements,
+  formatPreflight,
+  resolvePlatform,
+} from '#services/platform_config'
+import { runSetupWizard } from '#services/setup_wizard'
 import { CliReplService, HELP_TEXT, type ParsedSlashCommand } from '#services/cli_repl_service'
 import { EvidenceUploaderService } from '#services/evidence_uploader_service'
 import { ExecutionEngineService } from '#services/execution_engine_service'
@@ -13,7 +24,8 @@ import type { NebulaToWorkerMessage } from '#types/protocol'
 
 export default class RunQa extends BaseCommand {
   static commandName = 'run:qa'
-  static description = 'Start the interactive local Korah CLI and Chrome CDP bridge'
+  static description =
+    'Start the interactive local Korah CLI and bridge (desktop Chrome CDP or Android over ADB)'
 
   static options: CommandOptions = {
     startApp: true,
@@ -22,6 +34,21 @@ export default class RunQa extends BaseCommand {
 
   @flags.number({ description: 'Chrome remote debugging port (default: 9222)' })
   declare cdpPort?: number
+
+  @flags.string({
+    description: 'Target platform: "desktop" (Chrome CDP) or "mobile" (Android ADB)',
+  })
+  declare platform?: string
+
+  @flags.string({
+    description: 'Android device serial for --platform mobile (overrides ANDROID_SERIAL)',
+  })
+  declare device?: string
+
+  @flags.boolean({
+    description: 'Ask the setup questions (desktop vs mobile) and save them to .env',
+  })
+  declare setup?: boolean
 
   @flags.string({ description: 'Nebula Render WebSocket endpoint URL (wss://.../qa-worker)' })
   declare nebulaUrl?: string
@@ -51,9 +78,13 @@ export default class RunQa extends BaseCommand {
   @flags.number({ description: 'Alias for --bridge-port' })
   declare agyPort?: number
 
-  private browser!: CdpBrowserService
+  private browser!: BrowserPort
   private repl!: CliReplService
-  private engine!: ExecutionEngineService
+  private engine!: EnginePort
+  private platformName: Platform = 'desktop'
+  private androidDriver: AndroidAdbDriver | null = null
+  private renderer: HeadlessHtmlRenderer | null = null
+  private mobileEngine: DriverExecutionEngine | null = null
   private nebula!: NebulaWsService
   private sheets!: SheetsClientService
   private actionLog!: ActionLoggerService
@@ -67,6 +98,22 @@ export default class RunQa extends BaseCommand {
   private cleaningUp = false
 
   async run(): Promise<void> {
+    if (this.setup && process.stdin.isTTY) {
+      const picked = await runSetupWizard(
+        new URL('../.env', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+      )
+      this.platform = this.platform ?? picked.platform
+      if (picked.appPackage) process.env.APP_PACKAGE = picked.appPackage
+    }
+    const resolved = resolvePlatform({ flag: this.platform, envValue: env.get('KORAH_PLATFORM') })
+    if (!resolved.ok) {
+      this.logger.error(resolved.error)
+      this.exitCode = 1
+      return
+    }
+    this.platformName = resolved.platform
+    const isMobile = this.platformName === 'mobile'
+
     this.resolvedCdpPort = this.cdpPort ?? env.get('QA_CDP_PORT') ?? 9222
     const rawBrain = (this.brain ?? env.get('QA_BRAIN_MODE') ?? 'nebula').trim().toLowerCase()
     this.brainMode = rawBrain === 'agy' || rawBrain === 'claude' ? rawBrain : 'nebula'
@@ -81,7 +128,40 @@ export default class RunQa extends BaseCommand {
       ? false
       : (env.get('QA_DETERMINISTIC_SCREENSHOTS') ?? true)
 
-    this.browser = new CdpBrowserService()
+    let mobileConfig: ReturnType<typeof buildMobileConfig> | null = null
+    if (isMobile) {
+      if (this.brainMode === 'nebula') {
+        this.logger.error(
+          '--platform mobile needs a local brain. Run with --brain claude (or QA_BRAIN_MODE=claude / agy).'
+        )
+        this.exitCode = 1
+        return
+      }
+      mobileConfig = buildMobileConfig(
+        {
+          appPackage: process.env.APP_PACKAGE ?? env.get('APP_PACKAGE'),
+          apkPath: env.get('APP_APK_PATH'),
+          serial: env.get('ANDROID_SERIAL'),
+          adbPath: env.get('ADB_PATH'),
+          avd: env.get('ANDROID_AVD'),
+          autoStartEmulator: env.get('ANDROID_AUTO_START_EMULATOR'),
+          resetAppBeforeCase: env.get('RESET_APP_BEFORE_CASE'),
+          keepScreenAwake: env.get('KEEP_SCREEN_AWAKE'),
+          allowlist: env.get('MOBILE_DOMAIN_ALLOWLIST'),
+        },
+        this.device
+      )
+      if (!mobileConfig.ok) {
+        this.logger.error(mobileConfig.error)
+        this.logger.info(formatMobileRequirements())
+        this.exitCode = 1
+        return
+      }
+    }
+
+    this.browser = isMobile
+      ? this.createMobileStack(mobileConfig!, workerId)
+      : new CdpBrowserService()
     this.repl = new CliReplService('korah> ')
     this.sheets = new SheetsClientService({ webAppUrl: sheetWebAppUrl, token: sheetSecret })
     this.actionLog = new ActionLoggerService()
@@ -141,56 +221,59 @@ export default class RunQa extends BaseCommand {
       },
     })
 
-    this.engine = new ExecutionEngineService(
-      this.browser,
-      {
-        onStepResult: (result) => {
-          this.actionLog.record({
-            direction: 'OUT',
-            event: 'STEP_RESULT',
-            runId: result.runId,
-            stepId: result.stepId,
-            detail: result,
-          })
-          this.repl.log(
-            result.status === 'SUCCESS' ? 'INFO' : 'ERROR',
-            `[${result.stepId}] ${result.status}: ${result.detail}`
-          )
-          this.nebula.send(result)
-        },
-        onSnapshot: (snapshot, runId, stepId) => {
-          const msg = {
-            type: 'DOM_SNAPSHOT' as const,
-            runId,
-            stepId,
-            tabIndex: snapshot.tabIndex,
-            url: snapshot.url,
-            title: snapshot.title,
-            a11yTree: snapshot.a11yTree,
-            elements: snapshot.elements,
-            screenshotB64: snapshot.screenshotB64,
-          }
-          this.actionLog.record({
-            direction: 'OUT',
-            event: 'DOM_SNAPSHOT',
-            runId,
-            stepId,
-            detail: msg,
-          })
-          this.nebula.send(msg)
-        },
-        onLog: (level, message) => {
-          this.actionLog.record({ direction: 'BROWSER', event: level, detail: message })
-          this.repl.log(level, message)
-        },
-      },
-      { deterministicScreenshots: this.deterministicScreenshots }
-    )
+    this.engine = isMobile
+      ? this.mobileEngine!
+      : new ExecutionEngineService(
+          this.browser as CdpBrowserService,
+          {
+            onStepResult: (result) => {
+              this.actionLog.record({
+                direction: 'OUT',
+                event: 'STEP_RESULT',
+                runId: result.runId,
+                stepId: result.stepId,
+                detail: result,
+              })
+              this.repl.log(
+                result.status === 'SUCCESS' ? 'INFO' : 'ERROR',
+                `[${result.stepId}] ${result.status}: ${result.detail}`
+              )
+              this.nebula.send(result)
+            },
+            onSnapshot: (snapshot, runId, stepId) => {
+              const msg = {
+                type: 'DOM_SNAPSHOT' as const,
+                runId,
+                stepId,
+                tabIndex: snapshot.tabIndex,
+                url: snapshot.url,
+                title: snapshot.title,
+                a11yTree: snapshot.a11yTree,
+                elements: snapshot.elements,
+                screenshotB64: snapshot.screenshotB64,
+              }
+              this.actionLog.record({
+                direction: 'OUT',
+                event: 'DOM_SNAPSHOT',
+                runId,
+                stepId,
+                detail: msg,
+              })
+              this.nebula.send(msg)
+            },
+            onLog: (level, message) => {
+              this.actionLog.record({ direction: 'BROWSER', event: level, detail: message })
+              this.repl.log(level, message)
+            },
+          },
+          { deterministicScreenshots: this.deterministicScreenshots }
+        )
 
     this.agyBridge = new AgyBridgeService({
       brainMode: this.brainMode === 'claude' ? 'claude' : 'agy',
       port: this.resolvedBridgePort,
       cdpPort: this.resolvedCdpPort,
+      platform: this.platformName,
       browser: this.browser,
       engine: this.engine,
       sheets: this.sheets,
@@ -202,9 +285,18 @@ export default class RunQa extends BaseCommand {
       onLog: (level, message) => this.repl.log(level, message),
     })
 
-    this.repl.printPlain('=== Korah (Local Chrome CDP Hands) ===')
+    this.repl.printPlain(
+      isMobile
+        ? '=== Korah (Android phone over USB / ADB) ==='
+        : '=== Korah (Local Chrome CDP Hands) ==='
+    )
+    this.repl.printPlain(`Platform           : ${this.platformName.toUpperCase()}`)
     this.repl.printPlain(`Brain mode         : ${this.brainMode.toUpperCase()}`)
-    this.repl.printPlain(`Chrome launch command: ${getChromeLaunchCommand(this.resolvedCdpPort)}`)
+    if (isMobile) {
+      this.repl.printPlain(formatMobileRequirements())
+    } else {
+      this.repl.printPlain(`Chrome launch command: ${getChromeLaunchCommand(this.resolvedCdpPort)}`)
+    }
     this.repl.printPlain(`Action log file    : ${this.actionLog.textLogPath}`)
     this.repl.printPlain(
       `Evidence upload    : ${env.get('IMGBB_API_KEY') ? 'imgbb (failures only)' : 'disabled (set IMGBB_API_KEY)'}`
@@ -226,15 +318,31 @@ export default class RunQa extends BaseCommand {
   }
 
   private async connectAll(): Promise<void> {
-    try {
-      const tabs = await this.browser.connect(this.resolvedCdpPort)
-      this.repl.log(
-        'INFO',
-        `Attached to Chrome CDP on port ${this.resolvedCdpPort} (${tabs.length} tab(s))`
-      )
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      this.repl.log('ERROR', `Chrome CDP connect failed on port ${this.resolvedCdpPort}: ${msg}`)
+    if (this.platformName === 'mobile') {
+      try {
+        await this.browser.connect()
+        this.repl.printPlain(formatPreflight(this.androidDriver?.preflight ?? []))
+        this.repl.log(
+          'INFO',
+          `Attached to Android device ${this.androidDriver?.deviceSerial ?? ''}`
+        )
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        this.repl.printPlain(formatPreflight(this.androidDriver?.preflight ?? []))
+        this.repl.log('ERROR', `Android connect failed: ${msg}`)
+        this.repl.printPlain(formatMobileRequirements())
+      }
+    } else {
+      try {
+        const tabs = await this.browser.connect(this.resolvedCdpPort)
+        this.repl.log(
+          'INFO',
+          `Attached to Chrome CDP on port ${this.resolvedCdpPort} (${tabs.length} tab(s))`
+        )
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        this.repl.log('ERROR', `Chrome CDP connect failed on port ${this.resolvedCdpPort}: ${msg}`)
+      }
     }
 
     if (this.brainMode === 'agy' || this.brainMode === 'claude') {
@@ -354,7 +462,10 @@ export default class RunQa extends BaseCommand {
         this.repl.printPlain(
           [
             `Brain Mode : ${this.brainMode.toUpperCase()}`,
-            `Chrome CDP : ${this.browser.isConnected ? `CONNECTED (port ${this.resolvedCdpPort})` : 'DISCONNECTED'}`,
+            `Platform   : ${this.platformName.toUpperCase()}`,
+            this.platformName === 'mobile'
+              ? `Android    : ${this.browser.isConnected ? `CONNECTED (${this.androidDriver?.deviceSerial})` : 'DISCONNECTED'}`
+              : `Chrome CDP : ${this.browser.isConnected ? `CONNECTED (port ${this.resolvedCdpPort})` : 'DISCONNECTED'}`,
             this.brainMode === 'agy' || this.brainMode === 'claude'
               ? `${this.brainMode === 'claude' ? 'Claude Br.' : 'Agy Bridge'} : ${this.agyBridge?.isRunning ? `LISTENING (${this.agyBridge.baseUrl})` : 'STOPPED'}`
               : `Nebula WS  : ${this.nebula.isConnected ? 'CONNECTED' : 'DISCONNECTED'}`,
@@ -577,6 +688,38 @@ export default class RunQa extends BaseCommand {
     }
   }
 
+  private createMobileStack(
+    cfg: Extract<ReturnType<typeof buildMobileConfig>, { ok: true }>,
+    _workerId: string
+  ): BrowserPort {
+    const secrets = (env.get('QA_REDACT_VALUES') ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean)
+    this.androidDriver = new AndroidAdbDriver({
+      appPackage: cfg.config.appPackage,
+      apkPath: cfg.config.apkPath,
+      serial: cfg.config.serial,
+      adbPath: cfg.config.adbPath,
+      avd: cfg.config.avd,
+      autoStartEmulator: cfg.config.autoStartEmulator,
+      resetAppBeforeCase: cfg.config.resetAppBeforeCase,
+      keepScreenAwake: cfg.config.keepScreenAwake,
+      allowedPackages: cfg.config.allowedPackages,
+      secrets,
+      onLog: (level, message) => this.repl?.log(level, message),
+    })
+    this.renderer = new HeadlessHtmlRenderer()
+    const label = cfg.config.appPackage
+    this.mobileEngine = new DriverExecutionEngine(this.androidDriver, label, {
+      deterministicScreenshots: this.deterministicScreenshots,
+      onLog: (level, message) => this.repl?.log(level, message),
+    })
+    return new DriverBrowserAdapter(this.androidDriver, label, (html, width) =>
+      this.renderer!.render(html, width)
+    )
+  }
+
   private requireNebula(): void {
     if (this.brainMode === 'agy' || this.brainMode === 'claude') {
       const label = this.brainMode === 'claude' ? 'Claude Code' : 'Agy'
@@ -599,6 +742,7 @@ export default class RunQa extends BaseCommand {
     await this.agyBridge?.stop()
     await this.nebula.disconnect()
     await this.browser.disconnect()
+    await this.renderer?.close()
     await this.actionLog.flush()
     await this.terminate()
   }
