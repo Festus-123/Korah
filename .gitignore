@@ -27,3 +27,6 @@ yarn-error.log
 # QA runtime artifacts
 logs
 traces
+
+# Local runtime state
+data

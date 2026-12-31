@@ -12,7 +12,7 @@ export type SheetSeverity = 'Critical' | 'High' | 'Medium' | 'Low' | ''
 export type RunVerdict = 'PASS' | 'FAIL' | 'INTERVENED' | 'ABORTED'
 
 export type ActionType =
-  'click' | 'fill' | 'goto' | 'new_tab' | 'switch_tab' | 'assert' | 'press' | 'wait'
+  'click' | 'fill' | 'select' | 'upload' | 'goto' | 'new_tab' | 'switch_tab' | 'assert' | 'press' | 'wait'
 
 export type AssertOperator =
   'visible' | 'hidden' | 'contains' | 'equals' | 'url_equals' | 'url_contains' | 'count'

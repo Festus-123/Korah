@@ -225,7 +225,7 @@ export class ExecutionEngineService {
       if (msg.action === 'goto') {
         await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {})
         await page.waitForTimeout(700)
-      } else if (['click', 'fill', 'press'].includes(msg.action)) {
+      } else if (['click', 'fill', 'select', 'upload', 'press'].includes(msg.action)) {
         await page.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => {})
         await page.waitForTimeout(350)
       }
@@ -319,6 +319,17 @@ export class ExecutionEngineService {
         const locator = this.resolveTargetLocator(tabIndex, target)
         await locator.fill(value ?? '', { timeout: 15_000 })
         return `Filled "${target}"`
+      }
+      case 'select': {
+        const locator = this.resolveTargetLocator(tabIndex, target)
+        const chosen = value ?? ''
+        await locator.selectOption({ label: chosen }, { timeout: 15_000 })
+        return `Selected "${chosen}" in "${target}"`
+      }
+      case 'upload': {
+        const locator = this.resolveTargetLocator(tabIndex, target)
+        await locator.setInputFiles(value ?? '', { timeout: 15_000 })
+        return `Uploaded "${value}" to "${target}"`
       }
       case 'press': {
         const page = this.browser.getPage(tabIndex)
