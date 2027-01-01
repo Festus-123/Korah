@@ -1,7 +1,7 @@
 /**
  * @korah on OctoHall, without a computer switched on.
  *
- * Every 3 hours: check OctoHall, ask Nebula what to say, post it, and email you
+ * Twice a day: check OctoHall, ask Nebula what to say, post it, and email you
  * ONLY when something needs you. Nebula only suggests; this script decides what is allowed.
  *
  * Project Settings > Script properties:
@@ -34,8 +34,8 @@ function preview() {
 
 function startSchedule() {
   stopSchedule();
-  ScriptApp.newTrigger('checkIn').timeBased().everyHours(3).create();
-  Logger.log('Scheduled every 3 hours.');
+  ScriptApp.newTrigger('checkIn').timeBased().everyHours(12).create();
+  Logger.log('Scheduled every 12 hours.');
 }
 
 function stopSchedule() {
