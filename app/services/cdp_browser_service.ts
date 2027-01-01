@@ -273,6 +273,29 @@ export class CdpBrowserService {
         .map((el) => `[${el.ref}] ${el.role} "${el.name}" (${el.selector})`)
         .join('\n')
     }
+    // The browser's own validation popup is not in the accessibility tree or the screenshot.
+    let invalidFields: string[] = []
+    try {
+      invalidFields = await page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLInputElement>('input, select, textarea'))
+          .filter((el) => el.willValidate && !el.form?.noValidate && !el.validity.valid)
+          .map(
+            (el) =>
+              `- "${el.labels?.[0]?.textContent?.trim() || el.name || el.type}": ${el.validationMessage}`
+          )
+      )
+    } catch {
+      invalidFields = []
+    }
+    if (invalidFields.length > 0) {
+      a11yTree = [
+        'Fields the browser currently rejects (its popup shows this text when the form is submitted):',
+        ...invalidFields.map((line) => redactSensitiveText(line)),
+        '',
+        a11yTree,
+      ].join('\n')
+    }
+
     if (a11yTree.length > maxChars) {
       a11yTree = `${a11yTree.slice(0, maxChars)}\n... [TRUNCATED]`
     }
